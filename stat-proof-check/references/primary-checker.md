@@ -2,7 +2,7 @@
 
 Read the question, conditions and selected source passages, including continuations. Use mathematical-checking.md for scientific standards.
 
-During this assigned source reading, save an optional [source-argument explanation](graph-records.md#ordinary-written-proof) when its mechanism is clear, in the same draft or authoring input.
+When the source explains a selected result's argument, save its [proof idea](graph-records.md#ordinary-written-proof) in the same draft or authoring input. Show the decisive bound, identity or implication in delimited LaTeX when the proof uses one. Explain which premise makes the step work and what follows. Give a qualitative step in words. Leave the idea unset if the mechanism is unavailable.
 
 In Phase 1, independently draft needed items and connections alongside your examination, using local names and source locations. Reuse supplied names without waiting for canonical IDs or ownership decisions. The coordinator resolves duplicates and alone writes the shared database. See [phase1-drafts.md](phase1-drafts.md).
 

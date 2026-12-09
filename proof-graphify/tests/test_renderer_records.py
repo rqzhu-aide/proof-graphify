@@ -270,6 +270,67 @@ class RendererRecordsTests(unittest.TestCase):
                             if use.get('regime'):
                                 self.assertIn('Only in regime:', text)
 
+    def test_incoming_notes_reuse_only_the_visible_opening_comparison(self):
+        comparison = dict(comparison_note=r'Retain the condition $n>2$.',
+                          comparison_note_html='Retain the condition <math><mi>n</mi><mo>&gt;</mo><mn>2</mn></math>.',
+                          fidelity='needs_attention', comparison_evidence='current', comparison_basis='tex')
+        self.data['items'][1].update(comparison, label='Theorem 7')
+        for use in self.data['uses']:
+            use.update(comparison, issue='The applicable condition remains unresolved.')
+        original = deepcopy(self.data)
+        cases = (
+            ('identical', {}, {}, True),
+            ('raw_note', {'comparison_note': r'Retain the condition $n>3$.'}, {}, False),
+            ('prepared_note', {'comparison_note_html': 'A distinct prepared formula.'}, {}, False),
+            ('basis', {'comparison_basis': 'typeset'}, {}, False),
+            ('evidence', {'comparison_evidence': 'earlier'}, {}, False),
+            ('stale', {'fidelity': 'stale', 'comparison_evidence': 'earlier'}, {}, False),
+            ('unreviewed', {'fidelity': 'unreviewed'}, {}, False),
+            ('matched', {'fidelity': 'matched'}, {}, False),
+            ('hidden_opening', {}, {'fidelity': 'matched'}, False),
+        )
+        pointer = 'Same source comparison note as above.'
+        for mode in ('dag', 'index'):
+            for case, use_change, item_change, repeated in cases:
+                with self.subTest(mode=mode, case=case):
+                    self.data = deepcopy(original)
+                    self.data['graph_mode'] = mode
+                    self.data['uses'][0].update(use_change)
+                    self.data['items'][1].update(item_change)
+                    snapshot = deepcopy(self.data)
+                    receipt, html, rendered = self.render()
+                    panel = re.search(r'<article[^>]*id="proof-index-item-rate"[^>]*>([\s\S]*?)</article>', html).group(1)
+                    first = re.search(r'data-proof-relation-use="use-moment">([\s\S]*?)</li>', panel).group(1)
+                    self.assertEqual(pointer in first, repeated)
+                    self.assertIn('The applicable condition remains unresolved.', first)
+                    self.assertIn(f'data-proof-fidelity="{self.data["uses"][0]["fidelity"]}"', first)
+                    self.assertIn('data-reader-open="use:use-moment"', first)
+                    self.assertIn('Use the moment bound.', first)
+                    second = re.search(r'data-proof-relation-use="use-tail">([\s\S]*?)</li>', panel).group(1)
+                    self.assertEqual(pointer in second, case != 'hidden_opening')
+                    self.assertIn('Only in regime: Tail regime', second)
+                    for use in self.data['uses']:
+                        evidence = re.search(fr'data-proof-evidence-use="{use["id"]}"><summary>[\s\S]*?</summary>([\s\S]*?)</details>', panel).group(1)
+                        self.assertEqual(evidence.count('proof-comparison-note'), 1)
+                        for fragment in re.split(r'(<math>[\s\S]*?</math>)', use['comparison_note_html']):
+                            if fragment:
+                                self.assertIn(fragment, evidence)
+                        self.assertIn(use['source_passages'][0]['source_excerpt'], evidence)
+                        self.assertNotIn(pointer, evidence)
+                        standalone = re.search(fr'<article[^>]*id="proof-index-use-{use["id"]}"[^>]*>([\s\S]*?)</article>', html).group(1)
+                        for fragment in re.split(r'(<math>[\s\S]*?</math>)', use['comparison_note_html']):
+                            if fragment:
+                                self.assertIn(fragment, standalone)
+                        self.assertNotIn(pointer, standalone)
+                        if use['fidelity'] == 'stale':
+                            self.assertIn('does not establish agreement with the current version', evidence)
+                            self.assertIn('Earlier comparison evidence', evidence)
+                    outgoing = re.search(r'<article[^>]*id="proof-index-item-bound"[^>]*>([\s\S]*?)</article>', html).group(1)
+                    self.assertNotIn(pointer, outgoing)
+                    self.assertEqual(rendered.records['items'], snapshot['items'])
+                    self.assertEqual(rendered.records['uses'], snapshot['uses'])
+                    self.assertEqual(receipt['graph_preservation']['status'], 'pass')
+
     def test_result_sections_prioritize_authored_logic_and_retain_visible_status(self):
         node = self.data["items"][1]
         node.update({"fidelity": "needs_attention", "issue": "Confirm the applicable tail regime."})
@@ -432,9 +493,14 @@ class RendererRecordsTests(unittest.TestCase):
                          'Used by' if key.endswith(':outgoing') else
                          'Proof idea and contributions' if key.endswith(':logic') else
                          'Intermediate claim' if key == 'detail:search-detail' else row.get('label', owner))
-                aliases = [row['id'], *([] if key == detail else [key]), *row.get('aliases', [])]
+                aliases = [row['id'], *row.get('aliases', [])] if key == detail else [key]
+                if key.endswith(':statement'):
+                    label = 'Statement'
+                    aliases.append(owner)
                 expected_metadata.append(dict(key=key, aliases=aliases, label=label, detail=detail,
                                               section=None, owner=owner))
+                if key == detail and detail.startswith('item:'):
+                    expected_metadata[-1]['statementSource'] = 'main' if detail == 'item:bound' else None
         by_mode = {}
         for mode in ('dag', 'index'):
             with self.subTest(mode=mode):
@@ -474,6 +540,45 @@ class RendererRecordsTests(unittest.TestCase):
                 by_mode[mode] = entries
         self.assertEqual(by_mode['dag'], by_mode['index'])
 
+    def test_statement_source_uses_registered_same_manuscript_pair(self):
+        items = self.data['items']
+        items[0]['source_passages'] = [{'role': 'statement', 'source_file': 'paper/grf.pdf'}]
+        items[1]['kind'] = 'external_result'
+        items[1]['source_passages'] = [{'role': 'statement', 'source_file': 'paper/grf.pdf'}]
+        for companion, expected in (('paper/grf-supp.pdf', 'main'), ('elsewhere/grf-supp.pdf', None)):
+            with self.subTest(companion=companion):
+                self.data['source']['files'] = ['paper/grf.pdf', companion]
+                _, html, _ = self.render()
+                payload = re.search(r'<script id="proof-reader-search"[^>]*>([\s\S]*?)</script>', html).group(1)
+                entries = self.decode_search(payload)
+                self.assertEqual({entry['key']: entry['statementSource']
+                                  for entry in entries if 'statementSource' in entry},
+                                 {'item:bound': expected, 'item:rate': None})
+
+    def test_proof_source_hint_uses_only_the_item_own_structured_proof(self):
+        files = ['paper/main.pdf', 'paper/supp.pdf', 'other/main.pdf', 'other/supp.pdf']
+        statement = {'role': 'statement', 'source_file': files[0]}
+        proof = {'role': 'proof', 'source_file': files[1]}
+        item = self.data['items'][0]
+        self.data['uses'][0]['source_passages'] = [proof]
+        cases = (
+            ('owned proof', files, [statement, proof], {'item:bound': 'supplement'}),
+            ('dependency proof only', files, [statement], {}),
+            ('item evidence only', files, [statement, {**proof, 'role': 'evidence'}], {}),
+            ('different pair', files, [statement, {**proof, 'source_file': files[3]}], {}),
+            ('unregistered file', files[:1], [statement, proof], {}),
+            ('no registry', None, [statement, proof], {}),
+            ('locator only', files, [statement, {'role': 'proof', 'source_display': files[1]}], {}),
+        )
+        for name, registered, passages, expected in cases:
+            with self.subTest(name=name):
+                self.data['source']['files'] = registered
+                item['source_passages'] = passages
+                _, html, _ = self.render()
+                payload = re.search(r'<script id="proof-reader-search"[^>]*>([\s\S]*?)</script>', html).group(1)
+                self.assertEqual({entry['key']: entry['relatedProofSource']
+                                  for entry in self.decode_search(payload) if 'relatedProofSource' in entry}, expected)
+
     def test_cycle_and_self_reference_have_complete_index_representation(self):
         self.data["graph_mode"] = "index"
         self.data["uses"].extend([
@@ -489,7 +594,7 @@ class RendererRecordsTests(unittest.TestCase):
         self.assertEqual(receipt["graph_mode"], "index")
         self.assertEqual(receipt["geometry"]["status"], "not_applicable")
         self.assertEqual(receipt["graph_preservation"]["rendered_uses"], 4)
-        self.assertIn("This overview explains the written argument; it does not verify the proofs", html)
+        self.assertIn("This map describes the paper's argument and recorded inputs; it does not verify proofs or establish that those inputs are jointly sufficient.", html)
         self.assertIn("Cyclic mappings alone do not establish a circular proof", html)
 
     def test_invalid_candidate_preserves_last_successful_artifact(self):

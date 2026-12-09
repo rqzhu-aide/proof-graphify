@@ -633,7 +633,7 @@ def cmd_stage_finalize(args):
     from .finalization import finalize_audit
     with Database(args.db) as db:
         result = finalize_audit(db, audit_id=args.audit, output=args.out,
-                                partial=args.partial, include_export=args.export)
+                                partial=args.partial, partial_note=args.partial_note, include_export=args.export)
     return {"command": "stage2 finalize", **result}
 
 
@@ -854,6 +854,7 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--audit", required=True)
             p.add_argument("--out", required=True, metavar="DIRECTORY")
             p.add_argument("--partial", action="store_true", help="explicitly retain a working label")
+            p.add_argument("--partial-note", metavar="TEXT", help="saved reader-facing limitation; requires --partial")
             p.add_argument("--export", action="store_true", help="include the saved database export and captured blobs")
             p.set_defaults(func=cmd_stage_finalize, stage_number=2)
     stage = sub.add_parser("stage3", help="render saved frozen input without a live database").add_subparsers(

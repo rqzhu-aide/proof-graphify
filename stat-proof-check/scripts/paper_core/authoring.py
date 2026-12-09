@@ -120,7 +120,7 @@ def create_unit(db, definition: dict) -> dict:
                                       for s in definition["proof_spans"]]
     edits = [
         _edit("items", item, {"kind": definition["kind"], "label": definition["label"], "caption": definition["label"],
-             "statement": {"form": "verbatim", "text": definition["statement"]},
+             "statement": {"form": "transcription", "text": definition["statement"]},
              "passages": [{"role": "statement", "anchor_id": a} for a in statements] +
                          [{"role": "proof", "anchor_id": a} for a in proof],
              "aliases": definition.get("aliases", []),
@@ -223,7 +223,7 @@ def create_record(db, definition: dict) -> dict:
     target = {"collection": "items", "id": item}
     edits = [_edit("items", item, {
         "kind": definition["kind"], "label": definition["label"], "caption": definition["label"],
-        "statement": {"form": "verbatim", "text": definition["statement"]},
+        "statement": {"form": "transcription", "text": definition["statement"]},
         "passages": [{"role": "statement", "anchor_id": a} for a in statements] +
                     [{"role": "proof", "anchor_id": a} for a in proof],
         "aliases": definition.get("aliases", []), "uncertainty": None, "origin": "source",
@@ -416,8 +416,8 @@ def correct_claim(db, item_id, expected_version, correction):
                              code="CLAIM_CORRECTION_ADVANCED",
                              records=[item.pinned] + [r.pinned for r in specs + arguments], retry=retry)
     body = deepcopy(item.body)
-    if "statement" in correction:
-        body["statement"]["text"] = correction["statement"]
+    if "statement" in correction and correction["statement"] != body["statement"]["text"]:
+        body["statement"] = {"form": "transcription", "text": correction["statement"]}
     if "statement_anchors" in correction:
         anchors = list(dict.fromkeys(correction["statement_anchors"]))
         for identity in anchors:

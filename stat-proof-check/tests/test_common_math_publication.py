@@ -85,8 +85,10 @@ class MathDisplayMetadataTests(unittest.TestCase):
                     "representation_settled": True, "finalization_blockers": [],
                     "finalization_blocker_count": 0}
         before = copy.deepcopy(snapshot)
-        with patch.object(publish, "paper_record", return_value=SimpleNamespace(body=snapshot["paper"])):
-            live = publish.render_input(None, projection, release=False, source_identity="source")
+        paper = SimpleNamespace(id="fixture-paper", body=snapshot["paper"])
+        db = SimpleNamespace(records_at=lambda revision, collection: [])
+        with patch.object(publish, "paper_record", return_value=paper):
+            live = publish.render_input(db, projection, release=False, source_identity="source")
         frozen = publish.frozen_render_input(snapshot, snapshot_sha256="digest")
         self.assertEqual(live["display"], frozen["display"])
         self.assertEqual(before, snapshot)

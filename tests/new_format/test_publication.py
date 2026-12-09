@@ -618,7 +618,8 @@ class DisplayFragmentTests(PublicationCase):
                          {k: v for k, v in payload["build"].items() if k != "built_at"})
         self.assertRegex(payload["build"]["built_at"], ISO_INSTANT)
         self.assertEqual("working", working["build"]["kind"])
-        self.assertEqual({"build", "display", "projection", "render_input_version", "title"}, set(payload))
+        self.assertEqual({"build", "display", "projection", "render_input_version", "source_files", "title"}, set(payload))
+        self.assertEqual(["paper.tex"], payload["source_files"])
 
     def test_render_input_embeds_the_projection_and_its_fragments_unaltered(self):
         """The payload carries the whole projection, and building it never edits the caller's projection."""

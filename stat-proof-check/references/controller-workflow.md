@@ -70,7 +70,15 @@ Examine only packets PACKET_IDS in DELIVERY/reviewer-delivery.json. Follow its i
 
 Add only needed execution context such as source access, return channel and an existing time budget; do not rewrite response fields or add a second scientific checklist. One reviewer can reuse its source context across packets. Without write access, return each filled scaffold through stdout or its individual return channel; the coordinator/host captures that original before aggregate formatting or clipping. A combined status message is only a notification, not the sole copy of completed work.
 
-Provide relevant role references and matching original source passages or source-only images. Use the existing proof records and source navigation to supply the exact statement, applicable setup and known proof segments, including supplied continuations, from their actual files. Match differently numbered results by their statements and hypotheses, following [graph-records.md](graph-records.md). Preparation includes `source-navigation.json`, an optional index of public packet anchors with source identity and version, including prerequisites and continuations; no manual index preparation or validation is required. Keep primary judgments and suggested solutions out of source-only delivery. Reuse readable TeX/text and existing renders; for ambiguous consequential PDF symbols, provide the relevant original passage/image or retain that local limitation. No page sweep, PDF merging or per-proof image preparation or capability test is required.
+Provide relevant role references and matching original source passages or source-only images. Use the existing proof records and source navigation to supply the exact statement, applicable setup and known proof segments, including supplied continuations, from their actual files. Match differently numbered results by their statements and hypotheses, following [graph-records.md](graph-records.md). Preparation includes `source-navigation.json`, an optional index of public packet anchors with source identity and version, including prerequisites and continuations; no manual index preparation or validation is required. Reuse readable TeX/text and existing renders; for ambiguous consequential PDF symbols, provide the relevant original passage/image or retain that local limitation. No page sweep, PDF merging or per-proof image preparation or capability test is required.
+
+If an undispatched packet contains an examiner judgment, correct the saved source note, retaining its source caveat. Keep the judgment in the examination. Prepare just the affected pending tasks in a fresh directory, using one `--task` per task:
+
+~~~text
+AUDIT work prepare audit.db --audit AUDIT_ID --mode independent --task TASK_A --task TASK_B --out NEW_DIRECTORY
+~~~
+
+Send the generated public files unchanged for the returned `assigned_task_ids`. If requested tasks remain, prepare only their IDs in a fresh directory when they are ready. Bind each return to its issued packet ID. An old group's index re-exports its original packets. Previously delivered work keeps its original identity and exposure history.
 
 Retain individual reviewer handles and collect each announced completed packet return through ordinary intake while other work continues. A worker can report one response saved while its process continues another packet; process exit is not required. File existence alone is not a completed-save signal. Partial, malformed or still-being-written returns supply no completion credit; preserve them and keep uncovered work pending. Prefer completion notifications or completion-aware waits. When polling is necessary, use bounded host status waits that permit prompt collection, not a guessed total-duration sleep. A quiet log or unchanged database does not establish a stalled reviewer or justify a replacement. If only blocking execution is supported, use it and retain that timing limitation.
 
@@ -134,7 +142,11 @@ Submit the corrected comparison through stage2 integrate as usual. Preparation s
 AUDIT stage2 finalize audit.db --audit AUDIT_ID --out frozen
 ~~~
 
-Finalize when the planned examinations and integration are done, or remaining limitations prevent useful progress. Finalization creates a consistent snapshot and summary. Completed promised work can produce a release containing gaps or inconclusive/disputed conclusions, including assessed proof omissions or unavailable external sources. Missing promised examinations, review or supplied material produces working output. Counts cover registered work; if known meaningful in-scope review was never registered or performed, explain it in the existing scope notes and use `stage2 finalize ... --partial` to retain a working label. This does not require a second manuscript sweep. Never claim a working result is a completed Full audit.
+Finalize when the planned examinations and integration are done, or remaining limitations prevent useful progress. Finalization creates a consistent snapshot and summary. Completed promised work can produce a release containing gaps or inconclusive/disputed conclusions, including assessed proof omissions or unavailable external sources. Missing promised examinations, review or supplied material produces working output. Counts cover registered work. If you already know that in-scope material remains unexamined, use `--partial`. Put the limitation you would give the reader in `--partial-note TEXT` on the same command. The report and delivery reuse that sentence. A working report can be finalized without a note. Never claim a working result is a completed Full audit.
+
+~~~text
+AUDIT stage2 finalize audit.db --audit AUDIT_ID --partial --partial-note "The sensitivity analysis in Appendix C was not examined." --out frozen
+~~~
 
 ## Stage 3: present
 

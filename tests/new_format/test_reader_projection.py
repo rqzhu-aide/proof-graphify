@@ -346,6 +346,44 @@ class ReaderProjectionTests(TempCase):
         self.assertIsNone(reader["targets"][0]["support_explanation"])
         self.assertEqual(reader["applications"][0]["support_explanation"]["code"], "scope_unavailable")
 
+    def test_terminal_examination_wording_uses_the_suppliers_current_outcome(self):
+        cases = {
+            "gap": ("gap", "unavailable", "The examination of this proof step records a gap."),
+            "inconclusive": ("inconclusive", "conditional", "The examination of this proof step remains inconclusive."),
+            "disputed": ("gap", "conditional", "Support for this requirement remains conditional."),
+            "stale": ("gap", "conditional", "Support for this requirement remains conditional."),
+        }
+        for case, (outcome, availability, message) in cases.items():
+            with self.subTest(case):
+                fixture = self.fixture(case).audit(independent_required=False).primary()
+                with fixture.open() as db:
+                    prior = fixture.pin(db, "checks", "chk_der_lem")
+                    fixture.apply(db, [fixture.check_edit("chk_changed", R("groups", "grp_lem"), "derivation",
+                        outcome=outcome, evidence=["anc_lem_proof"],
+                        supersedes=prior if case != "disputed" else None)], *fixture.ITEMS, mode="primary")
+                    if case == "stale":
+                        group = db.head("groups", "grp_lem")
+                        fixture.apply(db, [edit("replace", "groups", group.id,
+                            dict(group.body, rationale="Revised argument for the bound."), group.version)])
+                    derivation, original = assessment.derive_full(db, audit_id=fixture.audit_id)
+                    if case == "stale":
+                        self.assertEqual("historical", original["judgments"]["checks:chk_changed"]["freshness"])
+                    if case == "gap":
+                        projector = projection._Projector(db, derivation, original)
+                        self.assertEqual("Support for this requirement remains unavailable.",
+                            projector.reader_local_support_message(R("groups", "grp_lem"),
+                                {"derivation": "defect", "case_coverage": "open"}, "unavailable"))
+                reader = self.project(fixture, audit_id=fixture.audit_id)["details"]["item:itm_thm"]["reader"]
+                target = reader["targets"][0]
+                self.assertEqual(target["assessment"], projection.public_assessment(original["assessments"]["items:itm_thm"]))
+                self.assertEqual(target["assessment"]["local_label"], "supported")
+                notice = target["support_explanation"]
+                self.assertEqual(notice["code"], "local_examination_unresolved")
+                self.assertEqual(notice["target_ref"]["id"], "grp_lem")
+                self.assertEqual(notice["target_ref"], notice["path_refs"][-1])
+                self.assertEqual(notice["availability"], availability)
+                self.assertEqual(notice["message"], message)
+
     def test_bounded_and_cyclic_explanations_retain_the_last_requirement(self):
         fixture = cyclic_premise_fixture(self.fixture())
         dataset = self.project(fixture, audit_id=fixture.audit_id)

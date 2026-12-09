@@ -15,7 +15,7 @@ class ReaderPublicationTests(TempCase):
     def fixture(self, name="paper", **kwargs):
         return super().fixture(name, coherent=True, **kwargs)
 
-    def test_pending_review_disclosure_only_folds_saved_supported_noncurrent_work(self):
+    def test_per_target_limits_follow_findings_and_keep_scientific_limits_visible(self):
         fixture = self.fixture().primary()
         with fixture.open(write=False) as db:
             dataset = projection.build_projection(db, audit_id=fixture.audit_id)
@@ -42,14 +42,17 @@ class ReaderPublicationTests(TempCase):
 
         scan = scan_page(page)
         self.assertEqual(publish._visible_failures(scan, dataset, build=envelope["build"]), [])
-        pending = next(e for e in scan.elements if "data-reader-pending-review-details" in e["attrs"])
-        self.assertNotIn("open", pending["attrs"])
+        report = next(e for e in scan.elements if "data-reader-report-state" in e["attrs"])
+        findings = next(e for e in scan.elements if "data-proof-findings" in e["attrs"])
+        limits = next(e for e in scan.elements if "data-reader-review-limits" in e["attrs"])
+        self.assertEqual([id(e) for e in report["parent"]["children"][:3]], [id(report), id(findings), id(limits)])
+        self.assertNotIn("open", limits["attrs"])
         rows = [e for e in scan.elements if "data-proof-review-limit" in e["attrs"]]
         self.assertEqual([e["attrs"]["data-proof-review-limit"] for e in rows
-                          if any(a is pending for a in self.ancestors(e))], identities[:2])
+                          if any(a is limits for a in self.ancestors(e))], identities)
         notes = [e for e in scan.elements if "data-proof-limitation" in e["attrs"]]
         self.assertTrue(notes)
-        self.assertTrue(all(not any(a is pending for a in self.ancestors(e)) for e in notes))
+        self.assertTrue(all(any(a is report for a in self.ancestors(e)) for e in notes))
         # Exercise the mechanical visibility rule itself, beyond the renderer's
         # independent canonical-markup receipt.
         for index in range(len(variants)):
@@ -60,22 +63,18 @@ class ReaderPublicationTests(TempCase):
                 altered = page.replace(row, wrapper + row + end, 1)
                 failures = publish._visible_failures(scan_page(altered), dataset, build=envelope["build"])
                 self.assertIn("current examination limitation lost its saved consequence: " + identities[index], failures)
-        for index in range(2, len(variants)):
-            row = re.search(rb'(<li data-proof-review-limit="' + identities[index].encode() + rb'".*?</li>)', page, re.S)[1]
-            altered = page.replace(row, b"", 1).replace(b'<summary>Pending review details</summary>',
-                b'<summary>Pending review details</summary>' + row, 1)
-            self.assertTrue(publish._visible_failures(scan_page(altered), dataset, build=envelope["build"]))
+        limits_heading = b"<summary>Per-target examination limits</summary>"
         note = re.search(rb'(<li data-proof-limitation\b.*?</li>)', page, re.S)[1]
-        altered = page.replace(note, b"", 1).replace(b'<summary>Pending review details</summary>',
-            b'<summary>Pending review details</summary>' + note, 1)
+        altered = page.replace(note, b"", 1).replace(limits_heading, limits_heading + note, 1)
         self.assertIn("saved scientific or mixed review limitations were omitted, changed or hidden",
                       publish._visible_failures(scan_page(altered), dataset, build=envelope["build"]))
-        for before, after in ((b'<summary>Pending review details</summary>', b'<summary hidden>Pending review details</summary>'),
-                              (b'<summary>Pending review details</summary>', b'<summary inert>Pending review details</summary>'),
-                              (b'<summary>Pending review details</summary>', b'<summary><span hidden>Pending review details</span></summary>'),
-                              (b'<summary>Pending review details</summary>', b'<summary>Other details</summary>'),
-                              (b'<summary>Pending review details</summary>', b'<summary>Pending review details</summary><details data-reader-pending-review-details><summary>Pending review details</summary></details>'),
-                              (b' data-reader-pending-review-details', b' data-unrelated-details')):
+        for before, after in ((limits_heading, b'<summary hidden>Per-target examination limits</summary>'),
+                              (limits_heading, b'<summary inert>Per-target examination limits</summary>'),
+                              (limits_heading, b'<summary><span hidden>Per-target examination limits</span></summary>'),
+                              (limits_heading, b'<summary>Other details</summary>'),
+                              (b' data-reader-review-limits', b' open data-reader-review-limits'),
+                              (b' data-reader-review-limits', b' data-unrelated-details'),
+                              (b'data-reader-review-level>', b'data-reader-review-level hidden>')):
             altered = page.replace(before, after, 1)
             self.assertNotEqual(altered, page)
             self.assertTrue(publish._visible_failures(scan_page(altered), dataset, build=envelope["build"]))
@@ -83,15 +82,23 @@ class ReaderPublicationTests(TempCase):
 
     def test_source_links_preserve_pinned_destinations_after_recapture(self):
         fixture = self.fixture().primary()
+        def excerpt_labels(page):
+            return b" ".join(re.findall(rb'<details\b[^>]*data-proof-passage="[^"]+"[^>]*><summary>.*?</summary>', page, re.S))
+
+        def evidence_labels(page):
+            return b" ".join(re.findall(rb'<p class="proof-reader-sources">(.*?)</p>', page, re.S))
+
         # Capture a later source, while the anchors still refer to captured v1.
         path = fixture.source_root / "paper.tex"
         with fixture.open(write=False) as db:
             available = projection.build_projection(db, audit_id=fixture.audit_id)
             available_input = publish.render_input(db, available, release=False, source_identity="available-source-test")
         available_page = self.render(available_input, "available-source-labels")
-        available_labels = b" ".join(re.findall(rb'<p class="proof-reader-sources">(.*?)</p>', available_page, re.S))
-        self.assertIn(b'data-jump-record="anchors:anc_lem:1"', available_labels)
-        self.assertIn(b'data-jump-record="anchors:anc_thm_proof:1"', available_labels)
+        available_labels = excerpt_labels(available_page)
+        self.assertIn(b'data-proof-passage="anchors:anc_lem:1"', available_labels)
+        self.assertIn(b'data-jump-record="anchors:anc_thm_proof:1"', evidence_labels(available_page))
+        self.assertIn(b"paper.tex", available_labels)
+        self.assertIn(b"line", available_labels)
         path.write_text(path.read_text(encoding="utf-8") + "\n% later source\n", encoding="utf-8")
         with fixture.open() as db:
             sources.capture_sources(db, files=["paper.tex"])
@@ -112,12 +119,15 @@ class ReaderPublicationTests(TempCase):
             envelope = publish.render_input(db, dataset, release=False, source_identity="source-label-test")
         page = self.render(envelope, "plural-source-labels")
         self.assertEqual(publish.mechanical_acceptance(page, dataset)["failures"], [])
-        labels = b" ".join(re.findall(rb'<p class="proof-reader-sources">(.*?)</p>', page, re.S))
-        for anchor in (b"anc_lem", b"anc_lem_proof", b"anc_thm", b"anc_thm_proof"):
-            self.assertIn(b'data-jump-record="anchors:' + anchor + b':1"', labels)
-        # Generic source links are the maintained contract. They must lead to
-        # the captured anchor, without borrowing a later capture's file label.
+        labels = excerpt_labels(page)
+        for anchor in (b"anc_lem", b"anc_lem_proof", b"anc_thm"):
+            self.assertIn(b'data-proof-passage="anchors:' + anchor + b':1"', labels)
+        self.assertIn(b'data-jump-record="anchors:anc_thm_proof:1"', evidence_labels(page))
+        # Locators belong to captured anchors, without borrowing a later filename.
         self.assertNotIn(b"current-paper.pdf", labels)
+        self.assertIn(b"page 18", labels)
+        self.assertIn(b"page 19", labels)
+        self.assertIn(b"page 4", labels)
 
         # Supplying captured metadata and a second file preserves the same
         # pinned destinations without consulting the filesystem or live head.
@@ -130,10 +140,13 @@ class ReaderPublicationTests(TempCase):
         next(r for r in dataset["records"] if r["ref"]["id"] == "anc_thm_proof")["body"]["source_id"] = appendix["ref"]["id"]
         captured_page = self.render(envelope, "captured-multiple-file-labels")
         self.assertEqual(publish.mechanical_acceptance(captured_page, dataset)["failures"], [])
-        captured_labels = b" ".join(re.findall(rb'<p class="proof-reader-sources">(.*?)</p>', captured_page, re.S))
-        self.assertIn(b'data-jump-record="anchors:anc_lem:1"', captured_labels)
-        self.assertIn(b'data-jump-record="anchors:anc_thm_proof:1"', captured_labels)
+        captured_labels = excerpt_labels(captured_page)
+        self.assertIn(b'data-proof-passage="anchors:anc_lem:1"', captured_labels)
+        self.assertIn(b'data-jump-record="anchors:anc_thm_proof:1"', evidence_labels(captured_page))
         self.assertNotIn(b"current-paper.pdf", captured_labels)
+        self.assertIn(b"captured-paper.pdf, page 18", captured_labels)
+        self.assertIn(b"captured-paper.pdf, page 19", captured_labels)
+        self.assertIn(b"appendix.pdf", evidence_labels(captured_page))
 
     def test_audit_wide_finding_has_visible_evidence_and_a_working_destination(self):
         fixture = self.fixture().primary()
@@ -175,7 +188,7 @@ class ReaderPublicationTests(TempCase):
                 explanation = dataset["summary"]["factual"]["independent_review"]["explanation"].encode()
                 self.assertIn(explanation, page)
                 self.assertIn(dataset["summary"]["factual"]["scope"]["explanation"].encode(), page)
-                self.assertIn(b"Declared scope: Full. Recorded exclusions: " + str(len(exclusions)).encode() + b".", page)
+                self.assertIn(b"Requested scope: Full paper. Recorded exclusions: " + str(len(exclusions)).encode() + b".", page)
                 scan = publish._Scan()
                 scan.feed(page.decode())
                 accounting = next(e for e in scan.elements if "data-proof-summary-details" in e["attrs"])
@@ -242,7 +255,7 @@ class ReaderPublicationTests(TempCase):
             envelope = publish.render_input(db, dataset, release=False, source_identity="reader-test")
         return dataset, envelope
 
-    def resolution_paper(self):
+    def resolution_paper(self, *, source_issue_open=False):
         # Render tests need saved records, without the legacy audit protocol in primary().
         fixture = self.fixture().structure()
         fixture.audit_id = "aud_resolution"
@@ -263,7 +276,8 @@ class ReaderPublicationTests(TempCase):
             packet = fixture.packet(db, *fixture.ITEMS, mode="primary")
             sources.review_sources(db, batch=fixture.batch([edit("create", "source_issues", "sis_resolution", {
                 "source_id": fixture.source_id, "anchor_id": "anc_thm_proof", "category": "locator_limit",
-                "description": "The formula was unreadable.", "lifecycle": "resolved", "resolution": resolution,
+                "description": "The formula was unreadable.", "lifecycle": "open" if source_issue_open else "resolved",
+                "resolution": None if source_issue_open else resolution,
                 "reviewer": "fixture"})], packet["packet_id"]))
             dataset = projection.build_projection(db, audit_id=fixture.audit_id)
             envelope = publish.render_input(db, dataset, release=False, source_identity="resolution-test")
@@ -287,7 +301,7 @@ class ReaderPublicationTests(TempCase):
         return output.read_bytes()
 
     @staticmethod
-    def fields(page, *, context=None, field=None, scientific=False):
+    def html_spans(page, marker):
         text = page.decode()
         starts = [0]
         for line in text.splitlines(keepends=True):
@@ -311,12 +325,15 @@ class ReaderPublicationTests(TempCase):
 
         scan = Fields()
         scan.feed(text)
+        return [(row["attrs"], text[row["start"]:row["end"]].encode()) for row in scan.elements
+                if marker in row["attrs"] and "end" in row]
+
+    def fields(self, page, *, context=None, field=None, scientific=False):
         marker = "data-scientific-path" if scientific else "data-reader-field"
         value = json.dumps([field]) if scientific else field
-        return [text[row["start"]:row["end"]].encode() for row in scan.elements
-                if marker in row["attrs"] and "end" in row
-                and (context is None or row["attrs"].get("data-reader-context") == context)
-                and (field is None or row["attrs"][marker] == value)]
+        return [fragment for attrs, fragment in self.html_spans(page, marker)
+                if (context is None or attrs.get("data-reader-context") == context)
+                and (field is None or attrs[marker] == value)]
 
     def test_resolutions_render_math_in_contextual_finding_and_canonical_record_fields(self):
         dataset, envelope = self.resolution_paper()
@@ -340,6 +357,23 @@ class ReaderPublicationTests(TempCase):
             altered = page.replace(row, row.replace(b"Corrected", b"Invented"), 1)
             self.assertEqual(publish.mechanical_acceptance(altered, dataset)["status"], "fail")
         self.assertEqual(untouched, envelope)
+
+    def test_source_limitation_has_a_local_destination_without_a_current_finding(self):
+        dataset, envelope = self.resolution_paper(source_issue_open=True)
+        page = self.render(envelope, "limit-only")
+        self.assertEqual(publish.mechanical_acceptance(page, dataset)["status"], "pass")
+        scan = publish._Scan()
+        scan.feed(page.decode("utf-8"))
+        overview = next(e for e in scan.elements if e["attrs"].get("data-reader-overview") == "item:itm_thm")
+        controls = [e for e in scan.elements if "data-proof-card-focus" in e["attrs"]
+                    and any(parent is overview for parent in self.ancestors(e))]
+        self.assertEqual(len(controls), 2)
+        self.assertIn("source limitation", "".join(controls[0]["text"]).lower())
+        self.assertNotIn("finding", "".join(controls[0]["text"]).lower())
+        for button in controls:
+            target = [e for e in scan.elements if e["attrs"].get("id") == button["attrs"]["data-proof-card-focus"]]
+            self.assertEqual(len(target), 1)
+            self.assertTrue(any(parent is overview for parent in self.ancestors(target[0])))
 
     def test_older_input_without_resolution_fragments_keeps_escaped_literal_fallback(self):
         dataset, envelope = self.resolution_paper()
@@ -413,15 +447,19 @@ class ReaderPublicationTests(TempCase):
                               (b'data-reader-support-code="scope_unavailable"', b'data-reader-support-code="statement_refuted"'),
                               (b'data-reader-support-ref="scopes:scp_supplier:1"', b'data-reader-support-ref="scopes:scp_plain:1"')):
             self.assertEqual(publish.mechanical_acceptance(page.replace(before, after, 1), dataset)["status"], "fail")
-        removed = re.sub(rb'<div class="proof-reader-notice"[^>]*data-reader-support="target:0"[^>]*>.*?</div>',
-                         b"", page, count=1, flags=re.S)
+        notice_html = {attrs["data-reader-support"]: fragment
+                       for attrs, fragment in self.html_spans(page, "data-reader-support")
+                       if attrs.get("data-reader-detail") == "item:itm_thm"}
+        removed = page.replace(notice_html["target:0"], b"", 1)
         self.assertNotEqual(removed, page)
         self.assertEqual(publish.mechanical_acceptance(removed, dataset)["status"], "fail")
+        qualification = re.search(rb'<p[^>]*data-proof-local-qualification>.*?</p>', page)[0]
+        altered = page.replace(qualification, qualification.replace(b"supported", b"fully established"), 1)
+        self.assertEqual(publish.mechanical_acceptance(altered, dataset)["status"], "fail")
 
-        for context in (b"target:0", b"application:0"):
-            pattern = rb'(<div class="proof-reader-notice"[^>]*data-reader-support="' + context + rb'"[^>]*>.*?</div>)'
-            collapsed = re.sub(pattern, rb'<details><summary>Support context</summary>\1</details>',
-                               page, count=1, flags=re.S)
+        for context in ("target:0", "application:0"):
+            notice = notice_html[context]
+            collapsed = page.replace(notice, b"<details><summary>Support context</summary>" + notice + b"</details>", 1)
             self.assertNotEqual(collapsed, page)
             self.assertEqual(publish.mechanical_acceptance(collapsed, dataset)["status"], "fail")
             expanded = collapsed.replace(b"<details><summary>Support context", b"<details open><summary>Support context", 1)
@@ -475,11 +513,20 @@ class ReaderPublicationTests(TempCase):
         labels = [row for row in self.fields(page, field="label") if b':2"' in row]
         self.assertTrue(labels)
         self.assertTrue(all(b"<math" in row and b"<script>" not in row and b"&lt;script&gt;" in row for row in labels))
+        results = re.search(rb'<nav class="proof-results".*?</nav>', page, re.S)[0]
+        for identity in (b"itm_lem", b"itm_thm"):
+            link = re.search(rb'<a\b[^>]*data-reader-node="' + identity + rb'".*?</a>', results, re.S)[0]
+            self.assertIn(b"<math", link)
+            self.assertIn(b"&lt;script&gt;", link)
+            self.assertNotIn(b"<script>", link)
         scan = publish._Scan()
         scan.feed(page.decode())
         headings = [e for e in scan.elements if e["tag"] == "h3" and "proof-detail-heading" in e["attrs"].get("class", "")]
-        self.assertTrue(any(any(c["tag"] == "span" and "proof-formula" in c["attrs"].get("class", "")
-                                for c in h["children"]) for h in headings))
+        self.assertTrue(any(any(e["attrs"].get("data-reader-field") == "label"
+                                and any(a is h for a in self.ancestors(e))
+                                and any(c["tag"] == "span" and "proof-formula" in c["attrs"].get("class", "")
+                                        for c in e["children"])
+                                for e in scan.elements) for h in headings))
         linked_labels = [e for e in scan.elements if e["tag"] == "span" and e["attrs"].get("data-reader-field") == "label"
                          and e["attrs"].get("data-reader-context", "").endswith((":from", ":to"))]
         self.assertTrue(linked_labels)
@@ -487,11 +534,26 @@ class ReaderPublicationTests(TempCase):
         self.assertIn(b'data-reader-ref="items:itm_lem:1" data-reader-field="statement.text"', page)
         altered = page.replace(labels[0], labels[0].replace(b"Result", b"Wrong result"), 1)
         self.assertEqual(publish.mechanical_acceptance(altered, dataset)["status"], "fail")
+        # Python independently verifies marked scientific math and pinned fields,
+        # while the JS representation receipt owns Results-rail comparisons.
+        changed_math = re.sub(rb'<mi>[^<]+</mi>', b'<mi>Z</mi>', labels[0], count=1)
+        self.assertNotEqual(changed_math, labels[0])
+        self.assertEqual(publish.mechanical_acceptance(page.replace(labels[0], changed_math, 1), dataset)["status"], "fail")
+        changed_pin = re.sub(rb'(data-reader-ref="items:[^:"]+:)2"', rb'\g<1>999"', labels[0], count=1)
+        self.assertNotEqual(changed_pin, labels[0])
+        self.assertEqual(publish.mechanical_acceptance(page.replace(labels[0], changed_pin, 1), dataset)["status"], "fail")
         for fragments in envelope["display"]["refs"].values():
             fragments.pop("label_html", None)
         fallback = self.render(envelope, "old-label-input")
-        self.assertEqual(publish.mechanical_acceptance(fallback, dataset)["status"], "pass")
+        fallback_acceptance = publish.mechanical_acceptance(fallback, dataset)
+        self.assertEqual(fallback_acceptance["status"], "pass", fallback_acceptance)
         self.assertTrue(any(b"$J_\\lambda$" in row and b"<math" not in row for row in self.fields(fallback, field="label")))
+        scope_label = re.search(rb'<span data-proof-scope-target="[^"]+">.*?</span>', fallback, re.S)[0]
+        changed_scope = scope_label.replace(b"Result", b"Wrong result", 1)
+        self.assertNotEqual(changed_scope, scope_label)
+        scope_acceptance = publish.mechanical_acceptance(fallback.replace(scope_label, changed_scope, 1), dataset)
+        self.assertEqual(scope_acceptance["status"], "fail")
+        self.assertIn("visible audit scope differs from the canonical scope", scope_acceptance["failures"])
 
     def test_overview_tampering_fails_even_with_intact_hidden_record_copies(self):
         dataset, envelope = self.reader_paper()
@@ -576,6 +638,9 @@ class ReaderPublicationTests(TempCase):
         dataset, envelope = self.reader_paper(with_parts=True)
         page = self.render(envelope, "parts")
         self.assertEqual(publish.mechanical_acceptance(page, dataset)["status"], "pass")
+        self.assertIn(b'>Statement selected for review</p>', page)
+        self.assertIn(b'>Saved statement or synopsis</p>', page)
+        self.assertIn(b'<h4>Part or target: ', page)
         targets = dataset["details"]["item:itm_thm"]["reader"]["targets"]
         self.assertEqual([row["target_ref"]["id"] for row in targets], ["itm_thm", "prt_one", "prt_two"])
         self.assertEqual([row["exact_state"] for row in targets[1:]], ["missing", "missing"])

@@ -776,6 +776,22 @@ def _packet_record(record, mode, db=None):
     return {"ref": record.pinned, "body": body}
 
 
+def external_source_note_changed(snapshot, packet):
+    """Compare only the public caveat when considering an old packet for dispatch."""
+    for entry in packet["records"]:
+        pin, body = entry["ref"], entry["body"]
+        if pin["collection"] != "items" or body.get("kind") != "external_result":
+            continue
+        current = snapshot.live("items", pin["id"])
+        if current is None:
+            return True
+        if current.version != pin["version"]:
+            public = _packet_record(current, "independent", snapshot.db)["body"]
+            if public.get("uncertainty") != body.get("uncertainty"):
+                return True
+    return False
+
+
 def blinding_violations(packet: dict) -> list:
     """Return every way a packet payload exposes primary work to an independent worker."""
     problems = []
@@ -784,7 +800,8 @@ def blinding_violations(packet: dict) -> list:
         if not isinstance(row, dict) or set(row) - allowed:
             problems.append("assignment exposes material beyond the neutral source question")
     for field in ("work", "instructions", "assigned_task_ids", "conditional_on_task_ids", "tasks", "units",
-                  "_manifest", "manifest", "historical_records", "supplied_derivations", "source_comparisons"):
+                  "_manifest", "manifest", "historical_records", "supplied_derivations", "source_comparisons",
+                  "argument_statement_findings"):
         if field in packet:
             problems.append(f"{field} exposes coordinator work")
     for entry in packet.get("records", []):
@@ -1538,8 +1555,76 @@ def _assignment_packet(closure, *, audit_id, mode, selection, units, tasks, spec
     return manifest, packet
 
 
+def argument_statement_findings(manifest, *, assessed, max_bytes, prior_cards=()):
+    """Select bounded display-only findings after the required packet has been sized."""
+    from .coherent import unit_targets
+
+    work = manifest["work"]
+    derivation, assessment = assessed
+    readable = {(pin["collection"], pin["id"], pin["version"]) for pin in manifest["read_set"]}
+    size = work["size"]
+    # The persisted size may include older supplemental cards. Reuse their budget
+    # when deciding what this same mandatory packet can deliver today.
+    field = "argument_statement_findings"
+    field_bytes = len(canonical_bytes({field: []})) - 1
+    prior_bytes = len(canonical_bytes({field: prior_cards})) - 1 if prior_cards else 0
+    remaining_bytes = max_bytes - size["worker_bytes"] + prior_bytes - field_bytes
+    remaining_records = work["limits"]["max_records"] - size["unique_records"] + len(prior_cards)
+    finding_refs, cards = {}, {}
+    for task in work["tasks"]:
+        target = task["target"]
+        if task["action"] != "reconcile" or target["collection"] != "arguments":
+            continue
+        argument = derivation.snap.live("arguments", target["id"])
+        if argument is None:
+            continue
+        owner = argument.body["target"]
+        if owner["collection"] not in ("items", "parts"):
+            continue
+        owner_key = f"{owner['collection']}:{owner['id']}"
+        members = None
+        compared = {}
+        for finding in derivation.findings_by_target.get(owner_key, ()):
+            refs = finding.body["check_refs"]
+            if finding.body["audit_id"] != work["audit_id"] or not refs:
+                continue
+            for pin in refs:
+                key = pin["collection"], pin["id"], pin["version"]
+                if key not in compared:
+                    info = assessment["judgments"].get(f"checks:{pin['id']}")
+                    eligible = (key in readable and pin["collection"] == "checks"
+                                and info is not None and info["ref"] == pin
+                                and derivation.integration_eligible(info))
+                    if eligible and info["target"] != target:
+                        if info["role"] == "independent":
+                            if members is None:
+                                members = unit_targets(derivation.snap, target)
+                            eligible = info["target"] in members
+                        else:
+                            eligible = False
+                    compared[key] = eligible
+                if not compared[key]:
+                    break
+            else:
+                if derivation.review_display.finding(finding.id)["status"] == "historical":
+                    continue
+                key = finding.collection, finding.id, finding.version
+                if key not in readable and key not in cards:
+                    if remaining_records <= 0 or remaining_bytes <= 0:
+                        continue
+                    card = _packet_record(finding, "reconcile")
+                    card_bytes = len(canonical_bytes(card)) + bool(cards)
+                    if card_bytes > remaining_bytes:
+                        continue
+                    cards[key] = card
+                    remaining_records -= 1
+                    remaining_bytes -= card_bytes
+                finding_refs.setdefault(argument.id, []).append(finding.pinned)
+    return finding_refs, list(cards.values())
+
+
 def prepare_assignment(db: Database, *, audit_id: str, mode: str, selection: dict,
-                       max_bytes: int = DEFAULT_WORK_BYTES) -> dict:
+                       max_bytes: int = DEFAULT_WORK_BYTES, assessed=None) -> dict:
     """Persist one bounded complete-unit prefix of a derived coordinator selection.
 
     No model is dispatched. On overflow the uncut next unit remains pending; if
@@ -1648,6 +1733,20 @@ def prepare_assignment(db: Database, *, audit_id: str, mode: str, selection: dic
     if best is None:
         return {"prepared": False, "diagnostics": diagnostics, **remaining}
     manifest, packet = best
+    if mode == "reconcile" and audit.body["protocol_version"] == COHERENT_PROTOCOL:
+        finding_refs, cards = {}, []
+        if any(task["target"]["collection"] == "arguments" and task["action"] == "reconcile"
+               for task in assigned):
+            if assessed is None:
+                from .assessment import derive_full
+                assessed = derive_full(db, audit_id=audit_id)
+            finding_refs, cards = argument_statement_findings(manifest, assessed=assessed, max_bytes=max_bytes)
+        # Separate pins keep display data outside ordinary authority and task freshness.
+        manifest["work"]["argument_statement_finding_refs"] = finding_refs
+        if cards:
+            packet["argument_statement_findings"] = cards
+            manifest["work"]["size"]["unique_records"] += len(cards)
+            manifest["work"]["size"]["worker_bytes"] = len(canonical_bytes(packet))
     if mode == "independent":
         problems = blinding_violations(packet)
         if problems:

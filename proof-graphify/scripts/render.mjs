@@ -5,8 +5,9 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { esc, textUnits } from './paper_core/renderer/assets/archify/utils.mjs';
-import { KINDS as kinds, BOX as box, alignSourcePrerequisites, archifyPage, resultsNavigation, viewControls, scientificSearchPanel, readerRuntime, readerSearchData, readingSection, sourceDisclosure, mathDisplayNotes } from './paper_core/renderer/scientific_reader.mjs';
+import { KINDS as kinds, BOX as box, alignSourcePrerequisites, archifyPage, resultsNavigation, viewControls, scientificSearchPanel, readerRuntime, readerSearchData, readingSection, sourceDisclosure, mathDisplayNotes, mathDisplayReason } from './paper_core/renderer/scientific_reader.mjs';
 import { scanHtml, textOf, decodeEntities } from './paper_core/renderer/html_scan.mjs';
+import { statementSearchHints } from './paper_core/renderer/statement_source.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -389,7 +390,7 @@ function renderSvg(data, graph) {
     const caption = captionLines(node.caption), cx = node.x + box.w / 2;
     const labelSize = Math.max(12, Math.min(14, 150 / Math.max(1, textUnits(node.label)) / 0.61));
     const aria = `${node.label}. ${node.caption || kinds[node.kind][0]}. Select for statement and connections.`;
-    return `<g id="node-${esc(node.id)}" data-node-id="${esc(node.id)}" data-node-kind="${esc(node.kind)}" data-node-label="${esc(node.label)}" data-node-sublabel="${esc(node.caption || '')}" data-node-context="${esc(node.source_display || '')}" tabindex="0" role="button" aria-pressed="false" aria-label="${esc(aria)}">
+    return `<g id="node-${esc(node.id)}" data-node-id="${esc(node.id)}" data-node-kind="${esc(node.kind)}" data-node-label="${esc(node.label)}" data-node-sublabel="${esc(node.caption || '')}" data-node-context="${esc(node.source_display || '')}" data-node-component="${node.component}" data-node-rank="${node.rank}" data-node-x="${node.x}" data-node-y="${node.y}" tabindex="0" role="button" aria-pressed="false" aria-label="${esc(aria)}">
       <title>${esc(`${node.label}: ${node.caption || ''}`)}</title>
       <rect x="${node.x}" y="${node.y}" width="${box.w}" height="${box.h}" rx="6" class="c-mask"/>
       <rect x="${node.x}" y="${node.y}" width="${box.w}" height="${box.h}" rx="6" class="proof-node c-${esc(node.kind)}" stroke-width="1.5"/>
@@ -552,7 +553,7 @@ function passagesHtml(record) {
     const extractionNote = passage.source_media_type === 'application/pdf' && passage.source_excerpt
       ? '<p class="proof-hint">Approximate text extracted from the PDF. Check the original page for formulas and layout.</p>' : '';
     const key = `${record.from && record.to ? 'use' : record.owner ? 'detail' : 'item'}:${record.id}:source:${index}`;
-    return sourceDisclosure({title:`${role} passage${passage.source_display ? `: ${passage.source_display}` : ''}`,attrs:{'data-reader-search-key':key},bodyHtml:`${sourceHtml(passage)}${status ? `<p class="proof-hint">${esc(status)}</p>` : ''}${verification.note ? `<p class="proof-hint">${esc(verification.note)}</p>` : ''}${extractionNote}${passage.source_excerpt ? `<pre class="proof-excerpt">${esc(passage.source_excerpt)}</pre>` : '<p class="proof-hint">No source excerpt is available for this locator.</p>'}`});
+    return sourceDisclosure({title:`${role} passage${passage.source_display ? `: ${passage.source_display}` : ''}`,attrs:{'data-reader-search-key':key,...(passage.anchor_id ? {'data-print-source':passage.anchor_id} : {})},bodyHtml:`${sourceHtml(passage)}${status ? `<p class="proof-hint">${esc(status)}</p>` : ''}${verification.note ? `<p class="proof-hint">${esc(verification.note)}</p>` : ''}${extractionNote}${passage.source_excerpt ? `<pre class="proof-excerpt">${esc(passage.source_excerpt)}</pre>` : '<p class="proof-hint">No source excerpt is available for this locator.</p>'}`});
   }).join('')}</div>`;
 }
 
@@ -586,8 +587,8 @@ function comparisonBasisHtml(row) {
   return `<p class="proof-hint proof-comparison-basis"><strong>${earlier ? 'Earlier comparison evidence' : 'Source evidence'}</strong>: ${basis ? esc(basis) : 'Evidence basis not recorded'}.</p>`;
 }
 
-function comparisonNoteHtml(row, evidence = false) {
-  if (!row.comparison_note || evidence !== (row.fidelity === 'matched')) return '';
+function comparisonNoteHtml(row, evidence = false, { allStates = false } = {}) {
+  if (!row.comparison_note || (!allStates && evidence !== (row.fidelity === 'matched'))) return '';
   const stale = row.fidelity === 'stale';
   return `<div class="proof-hint proof-comparison-note"><strong>${stale ? 'Earlier source comparison note' : 'Source comparison note'}</strong>${stale ? '<p>The source or argument context has changed since this comparison; the note does not establish agreement with the current version.</p>' : ''}<div class="proof-idea">${formulaHtml(row.comparison_note_html || esc(row.comparison_note))}</div></div>`;
 }
@@ -600,13 +601,18 @@ function issueHtml(row) {
   return row.issue ? `<div class="proof-uncertainty">Open issue: ${formulaHtml(row.issue_html || esc(row.issue))}</div>` : '';
 }
 
-function relationHtml(use, graph, incoming) {
+function relationHtml(use, graph, incoming, openingComparison = null) {
   const other = graph.nodes.get(incoming ? use.from : use.to);
   const setup = incoming && (other.kind === 'assumption' ? 'Assumed' : other.kind === 'definition' || use.type === 'definition' ? 'Declared setup' : '');
-  return `<li class="proof-prerequisite-row" data-proof-relation-use="${esc(use.id)}"><button type="button" data-proof-focus="${esc(other.id)}">${esc(other.label)}</button>${setup ? ` <span class="proof-use-type">${setup}</span>` : ''} ${qualificationHtml(use, graph)}<div class="proof-contribution">${formulaHtml(use.reason_html || esc(use.reason))}</div>${issueHtml(use)}${fidelityBadgeHtml(use)}${comparisonNoteHtml(use)} <button type="button" data-reader-open="use:${esc(use.id)}">Exact connection</button></li>`;
+  const repeatedComparison = incoming && openingComparison && comparisonNoteHtml(use)
+    && Object.keys(openingComparison).every((field) => use[field] === openingComparison[field]);
+  const comparison = repeatedComparison
+    ? '<p class="proof-hint">Same source comparison note as above.</p>' : comparisonNoteHtml(use);
+  const connectionName = `Connection details from ${graph.nodes.get(use.from).label} to ${graph.nodes.get(use.to).label}`;
+  return `<li class="proof-prerequisite-row" data-proof-relation-use="${esc(use.id)}"><button type="button" data-proof-focus="${esc(other.id)}">${esc(other.label)}</button>${setup ? ` <span class="proof-use-type">${setup}</span>` : ''} ${qualificationHtml(use, graph)}<div class="proof-contribution">${formulaHtml(use.reason_html || esc(use.reason))}</div>${issueHtml(use)}${fidelityBadgeHtml(use)}${comparison} <button type="button" data-reader-open="use:${esc(use.id)}" aria-label="${esc(connectionName)}">Connection details</button></li>`;
 }
 
-function prerequisitesHtml(incoming, graph) {
+function prerequisitesHtml(incoming, graph, openingComparison) {
   const setup = [], results = [], other = [];
   for (const use of incoming) {
     const source = graph.nodes.get(use.from);
@@ -614,8 +620,8 @@ function prerequisitesHtml(incoming, graph) {
     else if (use.type === 'proof_argument' || ['lemma', 'proposition', 'theorem', 'corollary', 'external_result'].includes(source.kind)) results.push(use);
     else other.push(use);
   }
-  const rows = (title, uses) => uses.length ? `<h5>${title}</h5><ul class="proof-prerequisite-list">${uses.map((use) => relationHtml(use, graph, true)).join('')}</ul>` : '';
-  return incoming.length ? `${rows('Hypotheses and setup', setup)}${rows('Results and other inputs used', results)}${rows('Other recorded inputs', other)}<p class="proof-hint">These are recorded inputs to the argument. Their joint sufficiency has not been verified by this overview.</p>` : '<p>No prerequisite use is recorded in this overview.</p>';
+  const rows = (title, uses) => uses.length ? `<h5>${title}</h5><ul class="proof-prerequisite-list">${uses.map((use) => relationHtml(use, graph, true, openingComparison)).join('')}</ul>` : '';
+  return incoming.length ? `${rows('Hypotheses and setup', setup)}${rows('Results and other inputs used', results)}${rows('Other recorded inputs', other)}` : '<p>No prerequisite use is recorded in this overview.</p>';
 }
 
 function connectionEvidenceHtml(use, graph) {
@@ -626,7 +632,7 @@ function connectionEvidenceHtml(use, graph) {
   return sourceDisclosure({
     title: `${label} (${useTypes[use.type]})`,
     attrs: {'data-proof-evidence-use': use.id},
-    bodyHtml: `${regimeHtml}${comparisonNoteHtml(use, true)}${comparisonBasisHtml(use)}${sourceHtml(use)}${passagesHtml(use)}`,
+    bodyHtml: `${regimeHtml}${comparisonNoteHtml(use, true, { allStates: true })}${comparisonBasisHtml(use)}${sourceHtml(use)}${passagesHtml(use)}`,
   });
 }
 
@@ -661,11 +667,14 @@ function fullItemHtml(node, graph, { hover = false } = {}) {
   if (hover) return `<strong>${esc(node.label)}</strong><p class="proof-hover-caption">${esc(node.caption || kinds[node.kind][0])}</p>${sourceHtml(node)}<p class="proof-hint">Click or press Enter for the statement and connections.</p>`;
   const details = graph.detailsByOwner.get(node.id) || [];
   const connections = [...new Map([...incoming, ...outgoing].map((use) => [use.id, use])).values()];
+  const openingComparison = comparisonNoteHtml(node) ? Object.fromEntries(
+    ['comparison_note', 'comparison_note_html', 'fidelity', 'comparison_evidence', 'comparison_basis']
+      .map((field) => [field, node[field]])) : null;
   return `
     ${readingSection({role:'statement',title:node.statement_form === 'synopsis' ? 'Statement synopsis' : 'Statement',attrs:{'data-reader-search-key':`item:${node.id}:statement`},bodyHtml:`<div class="proof-statement">${formulaHtml(node.statement_html)}</div>`})}
       ${readingSection({role:'source-comparison',title:'Source comparison',bodyHtml:`${reviewLineHtml(node)}${issueHtml(node)}`})}
-      <div data-reader-search-key="item:${esc(node.id)}:logic">${node.proof_idea ? readingSection({role:'logic',title:'Proof idea',bodyHtml:`${proofIdeaHtml(node)}<p class="proof-hint">This explanation supplies no additional proof support.</p>`}) : ''}
-      ${readingSection({role:'prerequisites',title:`Prerequisites (${incoming.length})`,bodyHtml:prerequisitesHtml(incoming, graph)})}</div>
+      <div data-reader-search-key="item:${esc(node.id)}:logic">${node.proof_idea ? readingSection({role:'logic',title:'Proof idea',bodyHtml:proofIdeaHtml(node)}) : ''}
+      ${readingSection({role:'prerequisites',title:`Prerequisites (${incoming.length})`,bodyHtml:prerequisitesHtml(incoming, graph, openingComparison)})}</div>
       ${sourceDisclosure({title:`Used by (${outgoing.length})`,attrs:{'data-reader-search-key':`item:${node.id}:outgoing`},bodyHtml:outgoing.length ? `<ul class="proof-prerequisite-list">${outgoing.map((use) => relationHtml(use, graph, false)).join('')}</ul>` : '<p>No downstream use is recorded in this overview.</p>'})}
       ${sourceDisclosure({attrs:{'data-reader-search-key':`item:${node.id}:sources`},bodyHtml:`${comparisonBasisHtml(node)}${comparisonNoteHtml(node, true)}${sourceHtml(node)}${Array.isArray(node.aliases) && node.aliases.length ? `<p class="proof-hint">Also identified as: ${node.aliases.map((alias) => esc(alias)).join(', ')}</p>` : ''}${passagesHtml(node)}${connections.length ? `<h5>Connection evidence</h5>${connections.map((use) => connectionEvidenceHtml(use, graph)).join('')}` : ''}`})}
       ${details.length ? `<div class="proof-details"><h4>Intermediate steps (${details.length})</h4>${details.map((detail) => detailSectionHtml(detail, graph)).join('')}</div>` : ''}
@@ -679,7 +688,7 @@ function fullUseHtml(use, graph) {
 function fullIndexHtml(data, graph, open = false) {
   const detailCount = (data.details || []).length;
   const detailSummary = detailCount ? `, ${detailCount} intermediate steps and ${data.detail_uses.length} detail uses under their owners` : '';
-  return `<details class="proof-index" id="proof-full-index"${open ? ' open' : ''}><summary>Selected statements and connections (${data.items.length} statements, ${data.uses.length} connections${detailSummary})</summary>${data.items.map((node) => `<article id="proof-index-item-${esc(node.id)}" data-proof-index-item="${esc(node.id)}" tabindex="-1"><h3>${esc(node.label)}${node.caption ? `: ${esc(node.caption)}` : ''}</h3>${fullItemHtml(node, graph)}</article>`).join('')}<h3>Connections</h3>${data.uses.map((use) => `<article id="proof-index-use-${esc(use.id)}" data-proof-index-use="${esc(use.id)}" tabindex="-1" data-proof-from="${esc(use.from)}" data-proof-to="${esc(use.to)}">${fullUseHtml(use, graph)}</article>`).join('')}</details>`;
+  return `<details class="proof-index" id="proof-full-index"${open ? ' open' : ''}><summary>Selected statements and connections (${data.items.length} statements, ${data.uses.length} connections${detailSummary})</summary>${data.items.map((node) => `<article id="proof-index-item-${esc(node.id)}" data-proof-index-item="${esc(node.id)}" tabindex="-1"><h3 class="proof-detail-heading">${esc(node.label)}${node.caption ? `: ${esc(node.caption)}` : ''}</h3>${fullItemHtml(node, graph)}</article>`).join('')}<h3>Connections</h3>${data.uses.map((use) => `<article id="proof-index-use-${esc(use.id)}" data-proof-index-use="${esc(use.id)}" tabindex="-1" data-proof-from="${esc(use.from)}" data-proof-to="${esc(use.to)}">${fullUseHtml(use, graph)}</article>`).join('')}</details>`;
 }
 
 function recordsHtml(data, graphMode) {
@@ -743,8 +752,9 @@ function mathDiagnosticsHtml(data) {
   if (!entries.length) return '';
   const groups = new Map();
   for (const entry of entries) {
-    if (!groups.has(entry.reason)) groups.set(entry.reason, []);
-    groups.get(entry.reason).push(entry);
+    const reason = mathDisplayReason(entry.kind, entry.reason);
+    if (!groups.has(reason)) groups.set(reason, []);
+    groups.get(reason).push(entry);
   }
   const itemNames = new Map([...(data.items || []), ...(data.details || [])].map((item) => [item.id, item.label]));
   const useNames = new Map();
@@ -752,8 +762,11 @@ function mathDiagnosticsHtml(data) {
     useNames.set(use.id, `${itemNames.get(use.from) || use.from} → ${itemNames.get(use.to) || use.to}`);
   }
   const fieldNames = { statement: 'statement', proof_idea: 'proof idea', reason: 'contribution explanation', regime: 'applicability condition', issue: 'open question', comparison_note: 'source comparison note', scope: 'scope' };
-  const rows = [...groups].slice(0,5).map(([reason, occurrences]) => `<li>${sourceDisclosure({title:`${reason} (${occurrences.length})`,bodyHtml:`<ul>${occurrences.slice(0,5).map((entry) => `<li>${esc(entry.collection === 'metadata' ? 'Overview' : (entry.collection === 'uses' ? useNames : itemNames).get(entry.id) || 'Selected source text')} (${esc(fieldNames[entry.field] || 'source text')}):<br><code>${esc(entry.excerpt)}</code></li>`).join('')}</ul>`})}</li>`).join('');
-  return mathDisplayNotes({messages:[...groups].slice(0,5).map(([reason,occurrences])=>`${reason} (${occurrences.length})`),groups_truncated:groups.size>5 || [...groups.values()].some(occurrences=>occurrences.length>5)},`<ul>${rows}</ul>`);
+  const visible = [...groups].slice(0, 5);
+  const rows = visible.map(([reason, occurrences]) => `<li>${esc(reason)}<ul>${occurrences.slice(0, 5).map(entry => `<li>${esc(entry.collection === 'metadata' ? 'Overview' : (entry.collection === 'uses' ? useNames : itemNames).get(entry.id) || 'Selected source text')} · ${esc(fieldNames[entry.field] || 'source text')}<br><code>${esc(entry.excerpt)}</code></li>`).join('')}</ul></li>`).join('');
+  const technical = [...new Set(entries.map(entry => entry.reason))].slice(0, 8).map(reason => `<li>${esc(reason)}</li>`).join('');
+  return mathDisplayNotes({messages:visible.map(([reason, occurrences]) => `${occurrences.length} ${occurrences.length === 1 ? 'expression uses' : 'expressions use'} literal LaTeX. ${reason}`),
+    groups_truncated:groups.size > 5 || visible.some(([, occurrences]) => occurrences.length > 5)}, `<ul>${rows}</ul>`, `<ul>${technical}</ul>`);
 }
 
 function cycleContextHtml(graph) {
@@ -769,19 +782,22 @@ function emptyConnectionsHtml(data) {
   return data.uses.length ? '' : '<p class="proof-empty-connections" role="note">No connections are recorded in this overview. This does not establish that the results are independent.</p>';
 }
 
+const viewerCredit = '<footer class="proof-footer"><p>Viewer adapted from Archify 3.0.1 by tt-a1i and Cocoon AI (MIT). JetBrains Mono is licensed under the SIL Open Font License.</p></footer>';
+
 function renderIndex(data) {
   const graph = indexGraph(data);
   const warnings = readerWarnings(data).map((warning) => `<li>${esc(warning)}</li>`).join('');
   const mainItems = data.main_items || data.items.map(node => node.id);
-  const beforeGraph = `<div class="proof-reader"><p class="proof-kicker">Source overview</p><p class="proof-caption">${data.items.length} selected statements · ${data.uses.length} connections</p><p><strong>Index view.</strong> All selected statements and connections are displayed below. This overview explains the written argument; it does not verify the proofs. Cyclic mappings alone do not establish a circular proof.</p>${emptyConnectionsHtml(data)}${scopeHtml(data.scope, data.scope_display)}${buildContextHtml(data)}${warnings ? `<div class="proof-render-warnings"><ul>${warnings}</ul></div>` : ''}${mathDiagnosticsHtml(data)}</div>`;
-  const html = archifyPage({templatePath:path.join(root,'scripts/paper_core/renderer/assets/archify/template.html'),title:data.title,index:true,svg:'<svg class="proof-index-placeholder" viewBox="0 0 100 100" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"></svg>',beforeGraph,afterGraph:`<div class="proof-reader">${scientificSearchPanel()}${fullIndexHtml(data,graph,true)}</div>`,css:graphCss(data),data:recordsHtml(data,'index')+overviewData(data,graph,mainItems)+readerSearchData(searchEntries(data,graph),{excerptCandidates:searchExcerptCandidates(data)}),runtime:readerRuntime({targets:readerTargets(data,true),graphAvailable:false})});
+  const beforeGraph = `<div class="proof-reader"><p class="proof-kicker">Source overview</p><p class="proof-caption">${data.items.length} selected statements · ${data.uses.length} connections</p><p><strong>Index view.</strong> All selected statements and connections are displayed below. This map describes the paper's argument and recorded inputs; it does not verify proofs or establish that those inputs are jointly sufficient. Cyclic mappings alone do not establish a circular proof.</p>${emptyConnectionsHtml(data)}${scopeHtml(data.scope, data.scope_display)}${buildContextHtml(data)}${warnings ? `<div class="proof-render-warnings"><ul>${warnings}</ul></div>` : ''}${mathDiagnosticsHtml(data)}</div>`;
+  const html = archifyPage({templatePath:path.join(root,'scripts/paper_core/renderer/assets/archify/template.html'),title:data.title,index:true,svg:'<svg class="proof-index-placeholder" viewBox="0 0 100 100" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"></svg>',beforeGraph:beforeGraph+scientificSearchPanel(),afterGraph:`<div class="proof-reader">${fullIndexHtml(data,graph,true)}</div>${viewerCredit}`,css:graphCss(data),data:recordsHtml(data,'index')+overviewData(data,graph,mainItems)+readerSearchData(searchEntries(data,graph),{excerptCandidates:searchExcerptCandidates(data)}),runtime:readerRuntime({targets:readerTargets(data,true),graphAvailable:false})});
   const graph_preservation = representationReceipt(data, html, 'index');
   if (graph_preservation.status !== 'pass') throw new Error('Rendered index does not preserve the supplied item and use identities.');
   return { html, items: data.items.length, uses: data.uses.length, viewBox: null, graph_mode: 'index', graph_preservation, geometry: { status: 'not_applicable', checks: [], diagnostics: [], reason: 'The complete records are shown as an index; no dependency geometry is drawn.' } };
 }
 
 function graphCss(data) {
-  return Object.keys(kinds).map(kind => `.c-${kind}{--proof-tone:var(--kind-${kind});stroke:var(--proof-tone);fill:color-mix(in srgb,var(--proof-tone) 13%,transparent)}[data-kind="${kind}"]{--proof-kind:var(--kind-${kind})}.overview-map-node[data-kind="${kind}"]{fill:var(--proof-kind);stroke:var(--proof-kind)}.semantic-lens-kind[data-kind="${kind}"]{--lens-color:var(--proof-kind)}.proof-legend [data-kind="${kind}"]::before{background:var(--proof-kind)}`).join('\n') + data.uses.filter(use => use.type !== 'dependency' || use.regime || use.group).map(use => `svg[data-focus-active]:not([data-reach-active]):has([data-edge-id="${use.id}"][data-focus-match]) [data-proof-use="${use.id}"],svg[data-reach-active]:has([data-edge-id="${use.id}"][data-reach-match]) [data-proof-use="${use.id}"]{opacity:1}`).join('');
+  const selectionCss = '#focus-chip :is(#relationship-lens-title,#focus-detail){white-space:normal;overflow-wrap:anywhere}#focus-chip #relationship-lens-title{scroll-margin-top:1rem}';
+  return selectionCss + Object.keys(kinds).map(kind => `.c-${kind}{--proof-tone:var(--kind-${kind});stroke:var(--proof-tone);fill:color-mix(in srgb,var(--proof-tone) 13%,transparent)}[data-kind="${kind}"]{--proof-kind:var(--kind-${kind})}.overview-map-node[data-kind="${kind}"]{fill:var(--proof-kind);stroke:var(--proof-kind)}.semantic-lens-kind[data-kind="${kind}"]{--lens-color:var(--proof-kind)}.proof-legend [data-kind="${kind}"]::before{background:var(--proof-kind)}`).join('\n') + data.uses.filter(use => use.type !== 'dependency' || use.regime || use.group).map(use => `svg[data-focus-active]:not([data-reach-active]):has([data-edge-id="${use.id}"][data-focus-match]) [data-proof-use="${use.id}"],svg[data-reach-active]:has([data-edge-id="${use.id}"][data-reach-match]) [data-proof-use="${use.id}"]{opacity:1}`).join('');
 }
 function readerTargets(data, index = false) {
   return [...data.items.map(node => ({key:'item:'+node.id,articleId:(index?'proof-index-item-':'proof-detail-')+node.id,nodeId:node.id})),...data.uses.map(use => ({key:'use:'+use.id,articleId:(index?'proof-index-use-':'proof-use-')+use.id,edgeId:use.id}))];
@@ -847,21 +863,58 @@ function searchText(scan) {
   };
 }
 
+function passageSourceFile(passage) {
+  if (Object.hasOwn(passage, 'source_file')) return passage.source_file;
+  // Older prepared rows may hold a simple filename and line range as the locator.
+  return /^([^<>:"|?*\s]+\.(?:tex|pdf))(?::\d+(?:-\d+)?)?$/i.exec(passage.source_display)?.[1];
+}
+
+function passageLocatorLabel(passage) {
+  if (typeof passage.source_file !== 'string' || typeof passage.source_display !== 'string') return null;
+  // The prepared display preserves the label before the generated location suffix.
+  const parts = passage.source_display.split(' · ');
+  const fileName = passage.source_file.split(/[\\/]/u).at(-1);
+  if (/^lines \d+-\d+$/u.test(parts.at(-1))) parts.pop();
+  if (parts.at(-1) !== fileName) return null;
+  parts.pop();
+  if (/^PDF p\. \d+$/u.test(parts.at(-1))) parts.pop();
+  return parts.join(' · ');
+}
+
 function searchEntries(data, graph) {
   const entries = [];
-  const index = (row, detail, owner, html) => {
+  const registeredFiles = data.source?.files;
+  const sourceHint = statementSearchHints(registeredFiles ?? (
+    [...data.items, ...data.details, ...data.uses, ...data.detail_uses]
+      .flatMap(row => (row.source_passages || []).map(passageSourceFile))
+  ));
+  const index = (row, detail, owner, html, sourceHint = {}) => {
     const scan = scanHtml(`<div>${html}</div>`), plainText = searchText(scan);
     const destinations = scan.elements.filter(element => Object.hasOwn(element.attrs,'data-reader-search-key'));
     destinations.sort((a,b)=>Number(!a.attrs['data-reader-search-key'].includes(':source:'))-Number(!b.attrs['data-reader-search-key'].includes(':source:')));
     for (const element of destinations) {
       const key = element.attrs['data-reader-search-key'];
       const label = key.endsWith(':sources') || key.includes(':source:') ? 'Source passages and locators' : key.endsWith(':outgoing') ? 'Used by' : key.endsWith(':logic') ? 'Proof idea and contributions' : key.startsWith('detail:') ? graph.details.get(key.slice(7))?.label || 'Intermediate argument' : row.label || owner;
-      entries.push({key,aliases:[row.id,key,...(row.aliases||[])],label,detail,section:null,owner,text:`${label} ${owner} ${plainText(element)}`});
+      const isStatement = key === `${detail}:statement`;
+      // Keep the statement near its item in declaration searches while giving it its own title.
+      const aliases = isStatement ? [key, label] : [key];
+      entries.push({key,aliases,label:isStatement ? 'Statement' : label,detail,section:null,owner,text:`${label} ${owner} ${plainText(element)}`});
     }
     // Remaining saved context, including issues and source comparisons, stays searchable.
-    entries.push({key:detail,aliases:[row.id,...(row.aliases||[])],label:row.label || owner,detail,section:null,owner,text:plainText(scan.root)});
+    entries.push({key:detail,aliases:[row.id,...(row.aliases||[])],label:row.label || owner,detail,section:null,owner,text:plainText(scan.root),...sourceHint});
   };
-  for (const node of data.items) index(node,'item:'+node.id,node.label,fullItemHtml(node,graph));
+  for (const node of data.items) {
+    const passages = node.source_passages || [];
+    const statements = passages.filter(passage => passage.role === 'statement');
+    const structured = Array.isArray(registeredFiles) && statements.every(passage => Object.hasOwn(passage, 'source_file'));
+    const ownedProofPaths = structured ? passages.filter(passage => passage.role === 'proof' && Object.hasOwn(passage, 'source_file'))
+      .map(passage => passage.source_file) : [];
+    const hint = node.kind === 'external_result' ? {statementSource: null} : sourceHint(
+      statements.map(passage => ({path: passageSourceFile(passage), label: passageLocatorLabel(passage)})),
+      node.kind, {allowMixed: structured, itemLabel: node.label, ownedProofPaths}
+    );
+    index(node,'item:'+node.id,node.label,fullItemHtml(node,graph),hint);
+  }
   for (const use of data.uses) index(use,'use:'+use.id,graph.nodes.get(use.from).label+' applied to '+graph.nodes.get(use.to).label,fullUseHtml(use,graph));
   return entries;
 }
@@ -899,11 +952,11 @@ function render(input) {
   const warningNotes = readerWarnings(data);
   const warnings = warningNotes.length ? `<div class="proof-render-warnings" role="note"><strong>Source and rendering notes</strong><ul>${warningNotes.map((warning) => `<li>${esc(warning)}</li>`).join('')}</ul></div>` : '';
   const resultsHtml = resultsNavigation({entries:data.items.map(node=>({key:'item:'+node.id,nodeId:node.id,articleId:'proof-index-item-'+node.id,label:node.label,caption:node.caption,kind:node.kind})),mainIds:mainItems,heading:data.main_items?'Main results':terminalCycles.length?'Results and terminal cycle groups':'Terminal results in the recorded graph'});
-  const beforeGraph = `<div class="proof-reader"><div class="proof-caption"><p class="proof-kicker">Source overview</p><p>${esc(data.source?.title || data.title)} · ${data.items.length} selected statements · ${data.uses.length} connections</p><p><strong>Selected main results and important prerequisites.</strong> Select a result for its statement, source, and connections. This map explains the written argument; it does not verify the proofs.</p>${buildContextHtml(data)}</div>${emptyConnectionsHtml(data)}${scopeHtml(data.scope, data.scope_display)}${warnings}${mathDiagnosticsHtml(data)}${cycleContextHtml(graph)}</div>${viewControls({traceHtml:hasRegimes?'<p class="proof-trace-note" role="note">Some connections apply only in a named regime. Dependency tracing follows all recorded arrows, including alternative routes. Regime labels still apply; a trace is not one required or verified proof route.</p>':''})}`;
+  const beforeGraph = `<div class="proof-reader"><div class="proof-caption"><p class="proof-kicker">Source overview</p><p>${esc(data.source?.title || data.title)} · ${data.items.length} selected statements · ${data.uses.length} connections</p><p><strong>Selected main results and important prerequisites.</strong> Select a result for its statement, source, and connections. This map describes the paper's argument and recorded inputs; it does not verify proofs or establish that those inputs are jointly sufficient.</p>${buildContextHtml(data)}</div>${emptyConnectionsHtml(data)}${scopeHtml(data.scope, data.scope_display)}${warnings}${mathDiagnosticsHtml(data)}${cycleContextHtml(graph)}</div>${viewControls({traceHtml:hasRegimes?'<p class="proof-trace-note" role="note">Some connections apply only in a named regime. Dependency tracing follows all recorded arrows, including alternative routes. Regime labels still apply; a trace is not one required or verified proof route.</p>':''})}`;
   const fragments = data.items.map((node) => `<template id="proof-detail-${esc(node.id)}">${fullItemHtml(node, graph)}</template><template id="proof-hover-${esc(node.id)}">${fullItemHtml(node, graph, { hover: true })}</template>`).join('');
   const useFragments = data.uses.map((use) => `<template id="proof-use-${esc(use.id)}">${fullUseHtml(use, graph)}</template>`).join('');
-  const index = `<div class="proof-reader">${scientificSearchPanel()}${fullIndexHtml(data, graph, true)}</div><p class="proof-attribution">Viewer adapted from Archify 3.0.1 by tt-a1i and Cocoon AI, MIT licensed. Proof-specific dataset and rendering by proof-graphify.</p>`;
-  const html = archifyPage({templatePath,title:data.title,svg,beforeGraph,resultsHtml,afterGraph:cards+index,css:graphCss(data),data:fragments+useFragments+recordsHtml(data,graphMode)+overviewData(data,graph,mainItems)+readerSearchData(searchEntries(data,graph),{excerptCandidates:searchExcerptCandidates(data)}),runtime:readerRuntime({targets:readerTargets(data),graphAvailable:true})});
+  const index = `<div class="proof-reader">${fullIndexHtml(data, graph, true)}</div>${viewerCredit}`;
+  const html = archifyPage({templatePath,title:data.title,svg,beforeGraph:beforeGraph+scientificSearchPanel(),resultsHtml,afterGraph:cards+index,css:graphCss(data),data:fragments+useFragments+recordsHtml(data,graphMode)+overviewData(data,graph,mainItems)+readerSearchData(searchEntries(data,graph),{excerptCandidates:searchExcerptCandidates(data)}),runtime:readerRuntime({targets:readerTargets(data),graphAvailable:true,graphItemHeadingId:'relationship-lens-title'})});
   const graph_preservation = representationReceipt(data, html, graphMode);
   if (graph_preservation.status !== 'pass') throw new Error('Rendered SVG does not preserve the supplied item and use identities.');
   return { html, items: data.items.length, uses: data.uses.length, viewBox: [graph.width, graph.height], graph_mode: graphMode, graph_preservation, geometry };

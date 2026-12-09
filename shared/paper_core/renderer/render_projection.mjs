@@ -22,7 +22,8 @@ import { fileURLToPath } from 'node:url';
 import { esc, textUnits } from './assets/archify/utils.mjs';
 import { scanHtml, textOf, descendants, hasAttr, sameMultiset } from './html_scan.mjs';
 import { archifyPage, auditResults } from './archify_adapter.mjs';
-import { KINDS, BOX, alignSourcePrerequisites, readerRuntime, readerSearchData, decodeReaderSearchData, viewControls, scientificSearchPanel, readingSection, sourceDisclosure, mathDisplayNotes, SCIENTIFIC_READER_CSS } from './scientific_reader.mjs';
+import { KINDS, BOX, alignSourcePrerequisites, readerBookmark, readerRuntime, readerSearchData, decodeReaderSearchData, viewControls, scientificSearchPanel, readingSection, sourceDisclosure, mathDisplayNotes, mathDisplayReason, SCIENTIFIC_READER_CSS } from './scientific_reader.mjs';
+import { statementSearchHints } from './statement_source.mjs';
 import { createReaderContent } from './reader_content.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -56,6 +57,10 @@ const reviewDisplay = assessment => {
 };
 const displayState = assessment => reviewDisplay(assessment).color;
 const FINDING_STATUSES = ['severe', 'moderate', 'minor', 'unresolved', 'unrated'];
+const findingRank = status => {
+  const rank = FINDING_STATUSES.indexOf(status);
+  return rank === -1 ? FINDING_STATUSES.length : rank;
+};
 const REVIEWS = ['not_required', 'pending', 'complete', 'disputed', 'compromised'];
 const REVIEW_LABELS = { not_required: 'not required', pending: 'pending', complete: 'complete', disputed: 'disputed', compromised: 'compromised' };
 const SECTION_KINDS = ['statement', 'applications', 'derivations', 'premises', 'coverage', 'findings', 'sources', 'review', 'composition', 'limitations'];
@@ -65,7 +70,8 @@ const LAYOUT_MODES = ['dag', 'cyclic', 'index'];
 const DISPLAY_KEYS = ['label_html', 'statement_html', 'reason_html', 'needed_form_html', 'rationale_html', 'conditions_html', 'reasoning_html', 'description_html', 'proof_idea_html', 'regime_html', 'uncertainty_html', 'impact_reason_html', 'resolution_html', 'note_html', 'coverage_note_html', 'next_action_html', 'caption_html'];
 // Record body field -> display fragment that replaces its raw text.
 const FRAGMENT_FIELDS = { label: 'label_html', statement: 'statement_html', reason: 'reason_html', needed_form: 'needed_form_html', rationale: 'rationale_html', conditions: 'conditions_html', reasoning: 'reasoning_html', description: 'description_html', proof_idea: 'proof_idea_html', regime: 'regime_html', uncertainty: 'uncertainty_html', impact_reason: 'impact_reason_html', resolution: 'resolution_html', note: 'note_html', coverage_note: 'coverage_note_html', next_action: 'next_action_html', caption: 'caption_html' };
-const PROGRESS_FIELDS = ['required_obligations', 'completed_current_obligations', 'draft_checks', 'major_results', 'source_unbound_items'];
+const PROGRESS_FIELDS = ['draft_checks', 'major_results', 'source_unbound_items'];
+const EXAMINATION_COUNTS = ['required_obligations', 'completed_current_obligations'];
 
 const ID_PATTERN = /^[A-Za-z][A-Za-z0-9_.:-]{0,254}$/;
 const COLLECTION_PATTERN = /^[a-z][a-z0-9_]{0,63}$/;
@@ -97,6 +103,24 @@ const fmt = (value) => String(round2(value));
 const refKey = (ref) => `${ref.collection}:${ref.id}:${ref.version}`;
 const looseKey = (ref) => `${ref.collection}:${ref.id}`;
 const humanize = (key) => String(key).replaceAll('_', ' ');
+
+function registeredExaminationText(progress) {
+  const {required_obligations: required, completed_current_obligations: completed} = progress;
+  if (!isCount(required) || !isCount(completed) || completed > required) return 'Registered examination counts are unavailable.';
+  if (required === 0) return 'No examinations are registered.';
+  if (completed < required) return `${completed} of ${required} registered examinations are complete.`;
+  if (required === 1) return 'The one registered examination is complete.';
+  return `All ${required} registered examinations are complete.`;
+}
+
+function localQualification(assessment, exactState, application = false) {
+  if (assessment.local_label !== 'supported') return '';
+  const support = assessment.availability;
+  if (exactState && exactState !== 'registered') return 'Local work was recorded as supported. A registered exact target is unavailable.';
+  if (!['conditional', 'unavailable'].includes(support)) return '';
+  const material = application ? 'this application' : 'the exact target';
+  return `Local work was recorded as supported. Support for ${material} ${support === 'conditional' ? 'depends on the stated conditions' : 'is unavailable'}.`;
+}
 
 export function jsonForScript(value) {
   return JSON.stringify(value).replaceAll('<', '\\u003c').replaceAll('>', '\\u003e').replaceAll('&', '\\u0026');
@@ -179,6 +203,9 @@ export function validateInput(input) {
     if (!isString(build.built_at)) bad('build.built_at must be a string');
     if (!isString(build.source_identity)) bad('build.source_identity must be a string');
     if (!BUILD_KINDS.includes(build.kind)) bad(`build.kind must be one of ${BUILD_KINDS.join(', ')}`);
+    const note = build.finalization?.partial_note;
+    if (note !== undefined && (build.kind !== 'working' || !isString(note) || !note.trim()))
+      bad('build.finalization.partial_note must be nonempty text in a working report');
   }
   const projection = input.projection;
   if (!isObject(projection)) { bad('projection must be an object'); done(); }
@@ -486,10 +513,13 @@ export function validateInput(input) {
   else {
     if (typeof summary.progress.process_complete !== 'boolean') bad('projection.summary.progress.process_complete must be a boolean');
     for (const field of PROGRESS_FIELDS) if (!isCount(summary.progress[field])) bad(`projection.summary.progress.${field} must be a nonnegative integer`);
+    for (const field of EXAMINATION_COUNTS) if (summary.progress[field] != null && !isCount(summary.progress[field]))
+      bad(`projection.summary.progress.${field} must be a nonnegative integer when recorded`);
   }
   if (!isObject(summary.findings)) bad('projection.summary.findings must be an object');
   else {
-    for (const field of ['open', 'resolved', 'superseded']) if (!isCount(summary.findings[field])) bad(`projection.summary.findings.${field} must be a nonnegative integer`);
+    for (const field of ['open', 'resolved', 'superseded']) if (summary.findings[field] != null && !isCount(summary.findings[field]))
+      bad(`projection.summary.findings.${field} must be a nonnegative integer when recorded`);
     validateIdList(summary.findings.refs, 'projection.summary.findings.refs', { unique: true });
     const counts = summary.findings.current_by_review_status;
     if (counts !== undefined) {
@@ -543,7 +573,9 @@ export function validateInput(input) {
             required += row.required;
             completed += row.completed;
           });
-          if (required !== summary.progress?.required_obligations || completed !== summary.progress?.completed_current_obligations)
+          const progress = summary.progress;
+          if ((progress?.required_obligations != null && required !== progress.required_obligations) ||
+              (progress?.completed_current_obligations != null && completed !== progress.completed_current_obligations))
             bad('projection.summary.factual.work.obligation_groups totals must match summary.progress');
         }
       }
@@ -626,6 +658,7 @@ export function validateInput(input) {
 
   return {
     mathDiagnostics, mathDiagnosticSummary, sourceCaptureNotes,
+    sourceFiles: Array.isArray(input.source_files) ? input.source_files : null,
     title: input.title,
     build,
     projection,
@@ -896,6 +929,29 @@ function prepareLabelFragment(html) {
   return prepareFragment(String(html).replace(/(<math\b[^>]*\bdisplay\s*=\s*["'])block(["'])/gi, '$1inline$2'));
 }
 
+// Only a complete prepared mathematical title can lend its explicit prose prefix
+// to a portable SVG box. Canonical names and graph geometry never change.
+function svgDisplayNames(model) {
+  const canonical = new Set(model.nodeList.map(node => node.label));
+  const names = new Map(), counts = new Map();
+  for (const node of model.nodeList) {
+    let name = node.label;
+    const fragment = model.fragments.get(refKey(node.item_ref))?.label_html;
+    const colon = name.indexOf(': '), delimiter = /(?<!\\)(?:\$|\\\(|\\\[)/u.exec(name);
+    if (node.kind === 'external_result' && colon > 0 && delimiter && colon < delimiter.index
+        && typeof fragment === 'string' && /<math\b/u.test(fragment) && !/class=["'][^"']*math-fallback/u.test(fragment)) {
+      const prefix = name.slice(0, colon).trim();
+      if (prefix) name = prefix;
+    }
+    names.set(node.id, name); counts.set(name, (counts.get(name) || 0) + 1);
+  }
+  for (const node of model.nodeList) {
+    const name = names.get(node.id);
+    if (name !== node.label && (counts.get(name) > 1 || canonical.has(name))) names.set(node.id, node.label);
+  }
+  return names;
+}
+
 // Navigation is derived from the frozen reader contexts, never from a newer record.
 // Only owned proof evidence moves; shared and ambiguous evidence keeps its saved location.
 function navigationLocations(model, nodeDetails) {
@@ -973,7 +1029,9 @@ class Renderer {
     this.graph = graph;
     this.content = createReaderContent(model);
     this.detailIndex = new Map([...model.details.keys()].map((key, i) => [key, i + 1]));
-    this.nodeDetailsByPinned = new Map(model.nodeList.map(node => [refKey(node.item_ref), node.detail_key]));
+    this.nodesByPinned = new Map(model.nodeList.map(node => [refKey(node.item_ref), node]));
+    this.nodeDetailsByPinned = new Map([...this.nodesByPinned].map(([pin, node]) => [pin, node.detail_key]));
+    this.svgNames = svgDisplayNames(model);
     this.tasksByObligation = new Map();
     for (const task of model.projection.worklist?.tasks || []) {
       if (!this.tasksByObligation.has(task.id)) this.tasksByObligation.set(task.id, []);
@@ -999,8 +1057,13 @@ class Renderer {
 
   nodeLabel(id) { const node = this.model.nodes.get(id); return node ? node.label : id; }
 
+  nodeLabelHtml(id) { const node = this.model.nodes.get(id); return node ? this.humanLabelHtml(node.item_ref) : esc(id); }
+
   hypothesisLink(relation, text) {
-    return `<a class="proof-jump" href="#${esc(this.detailId(relation.detail_key))}" data-jump-detail="${esc(relation.detail_key)}" data-reader-edge="${esc(relation.proof_connection_id || relation.id)}" data-jump-hypothesis="${esc(relation.id)}">${text}</a>`;
+    const connection = this.model.connections.get(relation.proof_connection_id);
+    return this.jump(connection?.detail_key || relation.detail_key, text, {
+      edgeId:connection?.id || relation.id, hypothesisId:relation.id,
+    });
   }
 
   hypothesisContexts(key) {
@@ -1010,9 +1073,14 @@ class Renderer {
   }
 
   jump(key, text, options = {}) {
-    const attrs = [`class="proof-jump${options.className ? ` ${options.className}` : ''}"`, `href="#${esc(this.detailId(key))}"`, `data-jump-detail="${esc(key)}"`];
+    const href = options.nodeId || options.edgeId || options.section || options.record || options.hypothesisId
+      ? readerBookmark(key, {...options, record:options.resultHeading ? null : options.record}) : '#' + this.detailId(key);
+    const attrs = [`class="proof-jump${options.className ? ` ${options.className}` : ''}"`, `href="${esc(href)}"`, `data-jump-detail="${esc(key)}"`];
+    if (options.nodeId) attrs.push(`data-jump-node="${esc(options.nodeId)}"`);
+    if (options.edgeId) attrs.push(`data-reader-edge="${esc(options.edgeId)}"`);
     if (options.section) attrs.push(`data-jump-section="${esc(options.section)}"`);
     if (options.record) attrs.push(`data-jump-record="${esc(options.record)}"`);
+    if (options.hypothesisId) attrs.push(`data-jump-hypothesis="${esc(options.hypothesisId)}"`);
     return `<a ${attrs.join(' ')}>${text}</a>`;
   }
 
@@ -1055,9 +1123,17 @@ class Renderer {
     if (!ref) return '<span class="proof-muted">Unrecorded context</span>';
     if (isString(ref)) ref = {collection:'items',id:ref};
     const record = Number.isInteger(ref.version) ? this.readerRecord(ref) : this.model.recordsByLoose.get(looseKey(ref));
-    const text = label === undefined ? this.humanLabelHtml(ref) : esc(label);
+    const text = label === undefined || (record?.body?.label && label === record.body.label) ? this.humanLabelHtml(ref) : esc(label);
     const location = record ? this.locationsByPinned.get(refKey(record.ref)) : Number.isInteger(ref.version) ? null : this.locationsByLoose.get(looseKey(ref));
-    return location ? this.jump(location.detail_key, text, {section:this.nodeDetailsByPinned.has(refKey(location.ref)) ? null : location.section_key, record:refKey(location.ref)}) : text;
+    if (!location) return text;
+    const pin = refKey(location.ref), node = this.nodesByPinned.get(pin);
+    return this.jump(location.detail_key, text, {nodeId:node?.id, section:node ? null : location.section_key, record:pin, resultHeading:!!node});
+  }
+
+  savedLabelHtml(row) {
+    const ref = row.ref || row.target;
+    const record = ref && (Number.isInteger(ref.version) ? this.readerRecord(ref) : this.model.recordsByLoose.get(looseKey(ref)));
+    return record?.body?.label === row.label ? this.humanLabelHtml(record.ref) : esc(row.label);
   }
 
   // These are selected, pinned source fields, separate from canonical record slots.
@@ -1080,35 +1156,82 @@ class Renderer {
     return render(value, field, fragment);
   }
 
-  readerAssessment(detailKey, context, assessment) {
-    return `<div data-reader-detail="${esc(detailKey)}" data-reader-assessment="${esc(context)}">${this.assessmentBlock(assessment, {compact:true})}</div>`;
+  readerAssessment(detailKey, context, assessment, options = {}) {
+    return `<div data-reader-detail="${esc(detailKey)}" data-reader-assessment="${esc(context)}">${this.assessmentBlock(assessment, {compact:true, ...options})}</div>`;
   }
 
-  readerSupport(detailKey, context, explanation) {
-    if (!explanation) return '';
+  readerSupport(detailKey, context, explanation, applicationEvidence = '') {
+    const disclosure = (contents, attrs = '') => `<details class="proof-reader-context"${attrs}><summary>Application assessment and evidence</summary>${contents}</details>`;
+    if (!explanation) return applicationEvidence ? disclosure(applicationEvidence) : '';
     const link = (role, ref, label) => `<span data-reader-support-link="${role}" data-reader-support-ref="${esc(refKey(ref))}">${this.humanLink(ref, label)}</span>`;
     const application = explanation.path_refs.find(ref => ref.collection === 'uses');
     const contexts = [['source_scope', 'Supplier context'], ['active_scope', 'Active context'],
       ['blocking_scope', 'Required context'], ['group_scope', 'Inference context']].filter(([field]) => Object.hasOwn(explanation, field + '_ref'));
+    const pins = `${application ? `<p>${link('application', application, 'Inspect blocked application')}</p>` : ''}
+${contexts.length ? `<p>${contexts.map(([field, label]) => explanation[field + '_ref'] ? link(field, explanation[field + '_ref'], label) : `${label}: no named scope`).join(' · ')}</p>` : ''}`;
     return `<div class="proof-reader-notice" data-reader-detail="${esc(detailKey)}" data-reader-support="${esc(context)}" data-reader-support-code="${esc(explanation.code)}" data-reader-support-availability="${esc(explanation.availability)}">
 <p class="proof-reader-label">One blocking requirement</p>
 <p>${explanation.target_ref ? `${link('target', explanation.target_ref)}: ` : ''}<span data-reader-support-message>${esc(explanation.message)}</span></p>
-${application ? `<p>${link('application', application, 'Inspect blocked application')}</p>` : ''}
-${contexts.length ? `<p>${contexts.map(([field, label]) => explanation[field + '_ref'] ? link(field, explanation[field + '_ref'], label) : `${label}: no named scope`).join(' · ')}</p>` : ''}
+${applicationEvidence ? disclosure(pins + applicationEvidence, ' data-reader-support-evidence') : pins}
 </div>`;
   }
 
-  readerSources(ref, role) {
+  readerPassageAnchor(passage) {
+    const explicit = passage?.anchor_ref || passage;
+    const id = isString(explicit) ? explicit : explicit?.anchor_id || explicit?.id;
+    if (!id || (explicit?.collection && explicit.collection !== 'anchors')) return [];
+    const version = explicit.version ?? explicit.anchor_version ?? passage.anchor_version;
+    const pin = {collection:'anchors', id, version};
+    // An explicit version is authoritative. Loose legacy locators use the
+    // anchor already represented as current in this frozen report.
+    const anchor = version == null ? this.model.recordsByLoose.get(looseKey(pin)) : this.readerRecord(pin);
+    return [pin, anchor];
+  }
+
+  readerAnchorSource(anchor) {
+    if (!anchor) return null;
+    const sourceRef = {collection:'sources', id:anchor.source_id, version:anchor.source_version};
+    return (Number.isInteger(sourceRef.version) ? this.readerRecord(sourceRef) : this.model.recordsByLoose.get(looseKey(sourceRef)))?.body;
+  }
+
+  readerSources(ref, role, {inline = false, local = false} = {}) {
     const body = this.readerRecord(ref)?.body || {};
-    const ids = [...new Set([...(body.evidence_refs || []).map(entry => isString(entry) ? entry : entry.id), ...(body.passages || []).filter(p => isString(p) || !role || p.role === role || p.role === 'evidence').map(p => isString(p) ? p : p.anchor_id)].filter(Boolean))];
-    return ids.length ? sourceDisclosure({title:role === 'proof' ? 'Proof sources and locators' : 'Sources and locators',bodyHtml:`<p class="proof-reader-sources">${ids.map((id, i) => this.humanLink({collection:'anchors', id}, `${role === 'proof' ? 'Proof source' : 'Source'}${ids.length > 1 ? ` ${i + 1}` : ''}`)).join(' · ')}</p>`}) : '';
+    const anchors = new Map();
+    const passages = (body.passages || []).filter(p => p && (isString(p) || !role || !p.role || p.role === role || p.role === 'evidence'));
+    for (const passage of [...(body.evidence_refs || []), ...passages]) {
+      const [pin, anchor] = this.readerPassageAnchor(passage);
+      if (anchor) anchors.set(refKey(anchor.ref), anchor);
+      else if (local && pin?.version != null) anchors.set(refKey(pin), null);
+    }
+    const passagesHtml = [...anchors].map(([pin, record]) => {
+      if (!record) return '<p class="proof-reader-notice">The saved source passage is unavailable in this file.</p>';
+      const anchor = record.body;
+      const source = this.readerAnchorSource(anchor);
+      const locator = anchor.locator || {};
+      const label = source?.path ? source.path.split(/[\\/]/).pop() : source?.title;
+      const parts = [label || anchor.label || (role === 'proof' ? 'Proof source' : 'Source')];
+      if (locator.label) parts.push(locator.label);
+      if (locator.page != null) parts.push(`page ${locator.page}`);
+      if (locator.start_line != null) parts.push(locator.end_line != null && locator.end_line !== locator.start_line ? `lines ${locator.start_line} to ${locator.end_line}` : `line ${locator.start_line}`);
+      const location = parts.join(', ');
+      if (!local) return this.humanLink(record.ref, location);
+      const warnings = [...new Set([anchor.limitation, source?.limitation].filter(Boolean))].map(value => `<p class="proof-reader-notice">${esc(value)}</p>`).join('');
+      if (!anchor.excerpt?.trim()) return `<p class="proof-reader-sources">${esc(location)}</p>${warnings}`;
+      return `<details class="proof-disclosure proof-passage" data-proof-passage="${esc(pin)}"><summary>Read excerpt <span class="proof-muted">· ${esc(location)}</span></summary>${warnings}<div data-proof-excerpt-slot></div></details>`;
+    });
+    if (!passagesHtml.length) return '';
+    const title = role === 'proof' ? 'Proof sources and locators' : 'Sources and locators';
+    if (inline && !local) return `<p class="proof-reader-sources">${title} · ${passagesHtml.join(' · ')}</p>`;
+    const content = local ? passagesHtml.join('') : `<p class="proof-reader-sources">${passagesHtml.join(' · ')}</p>`;
+    return inline ? `<div class="proof-reader-sources">${title}${content}</div>` : sourceDisclosure({title,bodyHtml:content});
   }
 
   readerNamedLink(key, context, ref) {
     const text = this.readerField(key, context, ref, 'label');
     if (!text) return this.humanLink(ref);
     const location = this.locationsByPinned.get(refKey(ref));
-    return location ? this.jump(location.detail_key, text, this.nodeDetailsByPinned.has(refKey(ref)) ? {} : {section:location.section_key, record:refKey(ref)}) : text;
+    const node = this.nodesByPinned.get(refKey(ref));
+    return location ? this.jump(location.detail_key, text, node ? {nodeId:node.id} : {section:location.section_key, record:refKey(ref)}) : text;
   }
 
   readerPremise(key, context, ref, options = {}) {
@@ -1131,14 +1254,19 @@ ${contexts.length ? `<p>${contexts.map(([field, label]) => explanation[field + '
       const identity = JSON.stringify([entry.scope_ref, entry.assumption_refs]);
       const repeated = options.deduplicate && this.readerSeenScopes?.has(identity);
       if (options.seed) this.readerSeenScopes?.add(identity);
+      const empty = !entry.assumption_refs?.length && !body.binders?.length && !body.conditions?.length;
+      const moveToEvidence = options.evidence && (empty || repeated);
       const content = `<div class="proof-reader-scope" data-reader-scope="${esc(at)}" data-reader-ref="${esc(refKey(entry.scope_ref))}">
-<p class="proof-muted">${index ? 'Inherited setup' : 'Recorded setup'} · ${this.humanLink(entry.scope_ref, 'Context evidence')}</p>
+<p class="proof-muted">${empty ? '' : `${index ? 'Inherited setup' : 'Recorded setup'} · `}${this.humanLink(entry.scope_ref, 'Context evidence')}</p>
 ${body.conditions?.length ? `<p class="proof-reader-label">Conditions</p>${this.readerField(key, at, entry.scope_ref, 'conditions')}` : ''}
 ${(entry.assumption_refs || []).map((ref, ai) => this.readerPremise(key, `${at}:assumption:${ai}`, ref, {visible:options.seed && !repeated,fold:options.foldPremises})).join('')}
 ${body.binders?.length ? `<p class="proof-reader-label">Variables and quantifiers</p>${this.readerField(key, at, entry.scope_ref, 'binders')}` : ''}
-${!entry.assumption_refs?.length && !body.binders?.length && !body.conditions?.length ? '<p class="proof-muted">No assumptions, variables or conditions recorded in this context.</p>' : ''}
-${this.readerSources(entry.scope_ref)}
+${this.readerSources(entry.scope_ref, undefined, {inline:empty || moveToEvidence})}
 </div>`;
+      if (moveToEvidence) {
+        options.evidence.push(repeated ? `<div data-reader-repeated-scope="${esc(refKey(entry.scope_ref))}">${content}</div>` : content);
+        return '';
+      }
       return repeated ? `<details class="proof-reader-context" data-reader-repeated-scope="${esc(refKey(entry.scope_ref))}"><summary>Shared setup and premise details</summary>${content}</details>` : content;
     }).join('');
   }
@@ -1146,17 +1274,43 @@ ${this.readerSources(entry.scope_ref)}
   assessmentBlock(assessment, options = {}) {
     const display = reviewDisplay(assessment);
     const parts = [`<div class="proof-assessment s-${esc(display.color)}" data-review-status="${esc(display.status)}">`];
-    parts.push(`<p class="proof-assessment-head">${stateBadge(display.color, display.label)} <strong class="proof-assessment-label">${esc(assessment.label)}</strong></p>`);
-    if (display.explanation && display.explanation !== assessment.explanation) parts.push(`<p class="proof-review-explanation">${esc(display.explanation)}</p>`);
-    if (assessment.explanation) parts.push(`<p class="proof-assessment-text">${esc(assessment.explanation)}</p>`);
-    if (assessment.availability) parts.push(`<p class="proof-assessment-meta proof-availability">Exact target support: <strong>${esc(assessment.availability)}</strong></p>`);
-    if (assessment.local_label) parts.push(`<p class="proof-assessment-meta proof-local-outcome">Recorded local work: <strong>${esc(assessment.local_label)}</strong></p>`);
+    const savedExplanation = assessment.explanation ? `<p class="proof-assessment-text">${esc(assessment.explanation)}</p>` : '';
+    const availability = assessment.availability ? `<p class="proof-assessment-meta proof-availability">Exact target support: <strong>${esc(assessment.availability)}</strong></p>` : '';
+    const localOutcome = assessment.local_label ? `<p class="proof-assessment-meta proof-local-outcome">Recorded local work: <strong>${esc(assessment.local_label)}</strong></p>` : '';
+    const qualification = options.opening ? localQualification(assessment, options.exactState) : '';
+    if (options.aggregate) {
+      const sharedExplanation = display.explanation && display.explanation === assessment.explanation;
+      const label = `<p><strong class="proof-assessment-label">${esc(assessment.label)}</strong></p>`;
+      const showLabel = options.openingTarget && !['severe', 'moderate', 'minor'].includes(display.status)
+        && assessment.label.toLowerCase() !== display.label.toLowerCase() && !qualification;
+      const scope = options.opening && ['severe', 'moderate', 'minor'].includes(display.status)
+        ? `<span class="proof-assessment-scope">${options.findingScope || 'Assessed material'}</span>` : '';
+      const explanation = display.explanation
+        ? `<p class="proof-review-explanation${sharedExplanation ? ' proof-assessment-text' : ''}">${esc(display.explanation)}</p>` : '';
+      // The named badge already gives this rating. Keep any further qualification visible.
+      const repeatsRating = options.findingScope && display.explanation === `Highest current applicable rated issue: ${display.status}.`;
+      parts.push(`<p class="proof-assessment-head">${stateBadge(display.color, display.label)} ${scope}</p>`);
+      if (!repeatsRating) parts.push(explanation);
+      if (showLabel) parts.push(label);
+      if (options.showQualification && !sharedExplanation) parts.push(savedExplanation);
+      if (qualification) parts.push(`<p class="proof-reader-notice" data-proof-local-qualification>${esc(qualification)}</p>`);
+      parts.push('<details class="proof-reader-context"><summary>Assessment details</summary>');
+      if (repeatsRating) parts.push(explanation);
+      if (!showLabel) parts.push(label);
+      if (!options.showQualification && !sharedExplanation) parts.push(savedExplanation);
+    } else {
+      parts.push(`<p class="proof-assessment-head">${stateBadge(display.color, display.label)} <strong class="proof-assessment-label">${esc(assessment.label)}</strong></p>`);
+      if (display.explanation && display.explanation !== assessment.explanation) parts.push(`<p class="proof-review-explanation">${esc(display.explanation)}</p>`);
+      parts.push(savedExplanation);
+    }
+    parts.push(availability, localOutcome);
     parts.push(`<p class="proof-assessment-meta">${reviewNote(assessment.independent_review)}</p>`);
     if (!options.compact) {
       if (assessment.check_refs.length) parts.push(`<p class="proof-assessment-meta">Examinations: ${assessment.check_refs.map((ref) => this.humanLink(ref)).join(', ')}</p>`);
       if (assessment.finding_refs.length) parts.push(`<p class="proof-assessment-meta">Findings: ${assessment.finding_refs.map((id) => this.idLink(id, 'findings')).join(', ')}</p>`);
       if (assessment.missing_obligation_ids.length) parts.push('<p class="proof-assessment-meta">Current examination is incomplete for this material.</p>');
     }
+    if (options.aggregate) parts.push('</details>');
     parts.push('</div>');
     return parts.join('');
   }
@@ -1169,17 +1323,18 @@ ${this.readerSources(entry.scope_ref)}
     return html ? `<details class="proof-reader-context" data-proof-finding-history><summary>Earlier findings</summary>${html}</details>` : '';
   }
 
-  findingCard(key, index, ref) {
+  findingCard(key, index, ref, targetInHeading = false) {
     const record = this.readerRecord(ref), body = record?.body;
     if (!body) return '<p class="proof-muted">Saved finding unavailable.</p>';
-    const display = reviewDisplay({review_display:this.model.projection.finding_displays?.[ref.id]});
+    const saved = this.model.projection.finding_displays?.[ref.id];
+    const display = saved ? reviewDisplay({review_display:saved}) : null;
     const context = `finding:${index}`;
     const prose = this.readerField(key, context, ref, 'description') + this.readerField(key, context, ref, 'impact_reason');
     const foldProse = this.isHistoricalFinding(ref);
     const links = (body.check_refs || []).map(check => this.humanLink(check, 'Examination reasoning')).join(' · ');
-    return `<section class="proof-issue-card s-${esc(display.color)}" data-issue-ref="${esc(ref.id)}" data-review-status="${esc(display.status)}">
-<header class="proof-issue-head">${stateBadge(display.color, display.label)}${body.target ? `<strong>${this.humanLink(body.target)}</strong>` : ''}</header>
-${display.explanation && !['severe','moderate','minor'].includes(display.status) ? `<p class="proof-issue-qualification">${esc(display.explanation)}</p>` : ''}
+    return `<section class="proof-issue-card${display ? ` s-${esc(display.color)}` : ''}" data-issue-ref="${esc(ref.id)}" data-reader-finding-pin="${esc(refKey(ref))}"${display ? ` data-review-status="${esc(display.status)}"` : ''}>
+<header class="proof-issue-head">${display ? stateBadge(display.color, display.label) : ''}${body.target && !targetInHeading ? `<strong>${this.humanLink(body.target)}</strong>` : ''}</header>
+${display?.explanation && !['severe','moderate','minor'].includes(display.status) ? `<p class="proof-issue-qualification">${esc(display.explanation)}</p>` : ''}
 ${foldProse ? '' : prose}
 ${this.readerSources(ref)}
 <details class="proof-reader-context"><summary>Assessment details${foldProse ? ' and saved finding' : ''}</summary>
@@ -1202,21 +1357,15 @@ ${links ? `<p>${links}</p>` : ''}<p>${this.humanLink(ref, 'Finding and supportin
       outcomeCounts[outcome] > 0 ? (effectiveOutcomes ? `${outcomeCounts[outcome]} ${outcome}` : outcome) : null).filter(Boolean);
     const outcomeLabel = effectiveOutcomes ? 'Current examination outcomes' : 'Current initial assessment outcomes';
     const outcomeEmpty = effectiveOutcomes ? 'No completed current mathematical outcome is recorded.' : 'No completed current initial mathematical outcome is recorded.';
-    const findingCounts = this.model.summary.findings.current_by_review_status;
-    const findingBadges = findingCounts === undefined ? [] : FINDING_STATUSES.filter(status => findingCounts[status] > 0)
-      .map(status => `<span data-proof-finding-status="${status}">${stateBadge(DISPLAY[status][0], `${findingCounts[status]} ${status}`)}</span>`);
-    const findingSummary = findingCounts === undefined ? '' : `<p data-proof-fact="current_findings">${findingBadges.length ? `Current findings: ${findingBadges.join(', ')}.` : 'No current local findings recorded.'}</p>
-<p data-proof-fact="finding_count_basis">Examination outcomes count complete required mathematical examinations. Current findings describe separately recorded local concerns and may have different totals.</p>`;
     const unresolved = support.unresolved.map((row, index) => {
       const premise = ['assumption', 'definition'].includes(row.kind) ? ` (declared ${row.kind}; scope-dependent premise)` : '';
-      return `<li>${fact(`unresolved.${index}`, `${row.label}: ${row.availability}${premise}`)}</li>`;
+      return `<li><span data-proof-fact="unresolved.${index}">${this.savedLabelHtml(row)}: ${esc(row.availability + premise)}</span></li>`;
     });
     const sourceLimits = factual.source_limits.map((row, index) => `<li>${fact(`source_limits.${index}`, `${row.source_path || row.label}: ${row.description}`)}</li>`);
-    const external = factual.unresolved_external_sources.map((row, index) => `<li>${fact(`external.${index}`, `${row.label}: ${row.availability}`)}</li>`);
+    const external = factual.unresolved_external_sources.map((row, index) => `<li><span data-proof-fact="external.${index}">${this.savedLabelHtml(row)}: ${esc(row.availability)}</span></li>`);
     return `<div class="proof-card" data-proof-factual>
 <h3>Current scientific status</h3>
 <p data-proof-fact="primary_outcomes">${outcomes.length ? `${outcomeLabel}: ${outcomes.join(', ')}.` : outcomeEmpty} Completion of the examination does not establish that every statement is supported.${effectiveOutcomes ? ' Pending, stale or disputed integrations retain initial opinions.' : ''}</p>
-${findingSummary}
 <p data-proof-fact="statement_support">Read each result and application for its exact support conditions.</p>
 ${unresolved.length ? `<details><summary>Conditional or unavailable statements</summary><ul>${unresolved.join('')}</ul><p>Declared assumptions and definitions can be available as premises in an explicitly authorizing scope. Their status here does not by itself indicate a proof gap; availability must be checked at each use.</p></details>` : ''}
 <p data-proof-fact="independent_review">${esc(independent.explanation ?? `Independent review: ${REVIEW_LABELS[independent.state]}.`)}</p>
@@ -1226,15 +1375,36 @@ ${external.length ? `<h4>Unresolved external suppliers</h4><ul>${external.join('
 </div>`;
   }
 
+  findingRows() {
+    return this.model.summary.findings.refs.map((id, index) => {
+      const record = this.model.recordsByLoose.get(`findings:${id}`);
+      const status = this.model.projection.finding_displays?.[id]?.status;
+      return {id, index, ref:record?.ref, status};
+    }).sort((left, right) => findingRank(left.status) - findingRank(right.status) || left.index - right.index);
+  }
+
+  findingsHtml() {
+    const {findings} = this.model.summary;
+    const counts = findings.current_by_review_status;
+    let caption = '';
+    if (counts) {
+      const badges = FINDING_STATUSES.filter(status => counts[status] > 0)
+        .map(status => `<span data-proof-finding-status="${status}">${stateBadge(DISPLAY[status][0], `${counts[status]} ${status}`)}</span>`);
+      caption = badges.length ? badges.join(' ') : '0 current';
+    } else if (isCount(findings.open)) {
+      caption = `${findings.open} open`;
+    }
+    return `<details class="proof-build-disclosure proof-findings-disclosure" data-proof-findings><summary><span>Findings</span>${caption ? ` <span class="proof-finding-counts">${caption}</span>` : ''}</summary>${this.summaryHtml()}</details>`;
+  }
+
   summaryHtml() {
     const { model } = this;
     const { summary, projection } = model;
     const progress = summary.progress;
-    const findingItems = summary.findings.refs.map((id, index) => {
-      const record = model.recordsByLoose.get(`findings:${id}`);
-      const body = record ? record.body : null;
-      return {historical:this.isHistoricalFinding({id}), html:`<li data-proof-finding="${esc(id)}">${body ? this.findingCard('summary', index, record.ref) : '<p>Saved finding unavailable.</p>'}</li>`};
-    });
+    const findingItems = this.findingRows().map(({id, index, ref, status}) => ({
+      historical:status === 'historical',
+      html:`<li data-proof-finding="${esc(id)}">${ref ? this.findingCard('summary', index, ref) : '<p>Saved finding unavailable.</p>'}</li>`,
+    }));
     const findings = findingItems.filter(row => !row.historical).map(row => row.html).join('');
     const historicalFindings = findingItems.filter(row => row.historical).map(row => row.html).join('');
     const limitItems = summary.source_limits.map((id, index) => {
@@ -1246,7 +1416,7 @@ ${external.length ? `<h4>Unresolved external suppliers</h4><ul>${external.join('
     });
     const scope = summary.scope;
     const exclusionItems = summary.factual ? summary.factual.scope.exclusions.map((entry, index) =>
-      `<li data-proof-fact="exclusion.${index}"><strong>${esc(entry.label)}</strong>: ${esc(entry.reason)} Consequence: ${esc(entry.consequence)}</li>`) :
+      `<li data-proof-fact="exclusion.${index}"><strong>${this.savedLabelHtml(entry)}</strong>: ${esc(entry.reason)} Consequence: ${esc(entry.consequence)}</li>`) :
       scope.exclusions.map(entry => {
         if (isString(entry)) return `<li class="proof-text">${esc(entry)}</li>`;
         if (isObject(entry) && isString(entry.collection) && isString(entry.id)) return `<li>${this.humanLink(entry)}</li>`;
@@ -1255,7 +1425,7 @@ ${external.length ? `<h4>Unresolved external suppliers</h4><ul>${external.join('
         return `<li>${context}${context && prose ? ': ' : ''}${prose || (!context ? 'This saved exclusion has no compatible description in this view.' : '')}</li>`;
       });
     const scopeLabel = projection.audit_id === null ? 'No audit selected'
-      : ({full:'Full', focused:'Focused', triage:'Triage'}[scope.mode] || scope.mode.trim() || 'Not recorded');
+      : ({full:'Full paper', focused:'Focused', triage:'Triage'}[scope.mode] || scope.mode.trim() || 'Not recorded');
     const overviewScope = summary.overview_scope;
     const overviewBoundaries = overviewScope ? `<div data-proof-overview-scope>
 <h4>Original overview boundaries</h4>
@@ -1264,14 +1434,14 @@ ${overviewScope.exclusions.length ? `<h4>Original overview exclusions</h4><ul cl
 </div>` : '';
     return `<section id="proof-summary" class="proof-panel" aria-labelledby="proof-summary-heading">
 <h2 id="proof-summary-heading">Audit summary</h2>
-<p data-reader-declared-scope>Declared scope: ${esc(scopeLabel)}.${exclusionItems.length ? ` Recorded exclusions: ${exclusionItems.length}.` : ''} See Scope and review details below.</p>
+<p data-reader-declared-scope>Requested scope: ${esc(scopeLabel)}.${exclusionItems.length ? ` Recorded exclusions: ${exclusionItems.length}.` : ''} See Scope and review details below.</p>
 <div class="proof-summary-grid">
 <div class="proof-card">
 <h3>Findings</h3>
 ${findings ? `<ul class="proof-finding-list">${findings}</ul>` : !findingItems.length ? '<p class="proof-muted">No findings listed.</p>' : ''}
+${this.earlierFindings(historicalFindings ? `<ul class="proof-finding-list">${historicalFindings}</ul>` : '')}
 <h3>Source limits</h3>
 ${limitItems.length ? `<ul class="proof-finding-list">${limitItems.join('')}</ul>` : '<p class="proof-muted">No open source issue records listed.</p>'}
-${this.earlierFindings(historicalFindings ? `<ul class="proof-finding-list">${historicalFindings}</ul>` : '')}
 </div>
 </div>
 <details class="proof-reader-context" data-proof-summary-details>
@@ -1279,7 +1449,7 @@ ${this.earlierFindings(historicalFindings ? `<ul class="proof-finding-list">${hi
 <div class="proof-summary-grid">
 <div class="proof-card">
 <h3>Examination status</h3>
-<p class="proof-process ${progress.process_complete ? 'is-complete' : 'is-incomplete'}" data-proof-process-complete="${progress.process_complete ? 'true' : 'false'}">${progress.process_complete ? 'Registered examinations complete.' : 'Registered examinations incomplete.'} Mathematical support is stated separately.${model.build.kind === 'working' ? ' This working report does not establish completion of the promised audit scope.' : ''}</p>
+<p class="proof-process ${progress.process_complete ? 'is-complete' : 'is-incomplete'}" data-proof-process-complete="${progress.process_complete ? 'true' : 'false'}">${registeredExaminationText(progress)} Mathematical support is stated separately.</p>
 </div>
 ${this.factualHtml()}
 <div class="proof-card">
@@ -1323,8 +1493,9 @@ ${overviewBoundaries}
       const review = source.assessment.independent_review;
       const cx = node.x + BOX.w / 2;
       const caption = captionLines(source.caption);
-      const labelSize = Math.max(12, Math.min(14, 150 / Math.max(1, textUnits(source.label)) / 0.61));
-      const squeeze = textUnits(source.label) * labelSize * 0.61 > 154 ? ' textLength="154" lengthAdjust="spacingAndGlyphs"' : '';
+      const displayName = this.svgNames.get(source.id);
+      const labelSize = Math.max(12, Math.min(14, 150 / Math.max(1, textUnits(displayName)) / 0.61));
+      const squeeze = textUnits(displayName) * labelSize * 0.61 > 154 ? ' textLength="154" lengthAdjust="spacingAndGlyphs"' : '';
       const aria = `${source.label}. ${KINDS[source.kind][0]}. ${reviewDisplay(source.assessment).label}: ${source.assessment.label}. Independent review ${REVIEW_LABELS[review]}. Press Enter for details.`;
       const tooltip = `${source.label}${source.caption ? `: ${source.caption}` : ''} (${KINDS[source.kind][0]}, ${reviewDisplay(source.assessment).label.toLowerCase()})`;
       const reviewMark = review === 'not_required' ? '' : `<g class="proof-node-review r-${esc(review)}" aria-hidden="true"><rect x="${node.x + BOX.w - 24}" y="${node.y + BOX.h - 8}" width="26" height="14" rx="7"/><text x="${node.x + BOX.w - 11}" y="${node.y + BOX.h + 2.5}" text-anchor="middle" font-size="8.5">IR</text></g>`;
@@ -1332,7 +1503,7 @@ ${overviewBoundaries}
 <title>${esc(tooltip)}</title>
 <rect class="proof-node-ring" x="${node.x - 3}" y="${node.y - 3}" width="${BOX.w + 6}" height="${BOX.h + 6}" rx="9"/>
 <rect class="proof-node-box" x="${node.x}" y="${node.y}" width="${BOX.w}" height="${BOX.h}" rx="6"/>
-<text class="proof-node-label" data-node-label="${esc(source.label)}" x="${cx}" y="${node.y + 23}" font-size="${fmt(labelSize)}" font-weight="600" text-anchor="middle"${squeeze}>${esc(source.label)}</text>
+<text class="proof-node-label" data-node-label="${esc(source.label)}" x="${cx}" y="${node.y + 23}" font-size="${fmt(labelSize)}" font-weight="600" text-anchor="middle"${squeeze}>${esc(displayName)}</text>
 ${caption.map((line, i) => `<text class="proof-node-caption" data-detail="context" x="${cx}" y="${node.y + 40 + 13 * i}" font-size="11" text-anchor="middle">${esc(line)}</text>`).join('\n')}
 <g class="proof-node-state" aria-hidden="true"><circle cx="${node.x + BOX.w - 2}" cy="${node.y + 2}" r="8.5"/><text x="${node.x + BOX.w - 2}" y="${node.y + 5.5}" text-anchor="middle" font-size="10" font-weight="700">${esc(STATE_GLYPHS[state])}</text></g>
 ${reviewMark}
@@ -1433,7 +1604,7 @@ ${this.model.hypothesisList.length ? '<p class="proof-legend-note"><svg class="p
     const items = model.nodeList.map((node) => {
       const state = displayState(node.assessment);
       return `<article data-proof-index-item="${esc(node.id)}" data-node-state="${esc(state)}" data-node-kind="${esc(node.kind)}" class="proof-index-card k-${esc(node.kind)} s-${esc(state)}">
-<header class="proof-index-head">${kindBadge(node.kind)} <h4>${this.jump(node.detail_key, esc(node.label))}</h4> ${stateBadge(state, `${reviewDisplay(node.assessment).label}: ${node.assessment.label}`)}</header>
+<header class="proof-index-head">${kindBadge(node.kind)} <h4>${this.jump(node.detail_key, this.humanLabelHtml(node.item_ref), {nodeId:node.id})}</h4> ${stateBadge(state, `${reviewDisplay(node.assessment).label}: ${node.assessment.label}`)}</header>
 ${node.caption ? `<p class="proof-index-caption">${esc(node.caption)}</p>` : ''}
 ${node.assessment.explanation ? `<p class="proof-index-text">${esc(node.assessment.explanation)}</p>` : ''}
 <p class="proof-index-meta">${reviewNote(node.assessment.independent_review)} <span class="proof-muted">${incoming.get(node.id)} incoming, ${outgoing.get(node.id)} outgoing</span></p>
@@ -1445,7 +1616,7 @@ ${node.assessment.explanation ? `<p class="proof-index-text">${esc(node.assessme
       if (connection.primary_use_ids.length) labels.push(`${connection.primary_use_ids.length} application${connection.primary_use_ids.length === 1 ? '' : 's'}`);
       if (connection.groups.length) labels.push(`${connection.groups.length} hidden-claim group${connection.groups.length === 1 ? '' : 's'}`);
       return `<article data-proof-index-connection="${esc(connection.id)}" data-edge-from="${esc(connection.from)}" data-edge-to="${esc(connection.to)}" data-edge-state="${esc(state)}" class="proof-index-card s-${esc(state)}">
-<header class="proof-index-head"><h4>${this.jump(connection.detail_key, `${esc(this.nodeLabel(connection.from))} <span aria-hidden="true">→</span><span class="proof-visually-hidden"> to </span> ${esc(this.nodeLabel(connection.to))}`)}</h4> ${stateBadge(state, `${reviewDisplay(connection.assessment).label}: ${connection.assessment.label}`)}</header>
+<header class="proof-index-head"><h4>${this.jump(connection.detail_key, `${this.nodeLabelHtml(connection.from)} <span aria-hidden="true">→</span><span class="proof-visually-hidden"> to </span> ${this.nodeLabelHtml(connection.to)}`, {edgeId:connection.id})}</h4> ${stateBadge(state, `${reviewDisplay(connection.assessment).label}: ${connection.assessment.label}`)}</header>
 ${connection.assessment.explanation ? `<p class="proof-index-text">${esc(connection.assessment.explanation)}</p>` : ''}
 <p class="proof-index-meta">${labels.length ? `<span class="proof-muted">${esc(labels.join(', '))}</span>` : ''} ${reviewNote(connection.assessment.independent_review)}</p>
 </article>`;
@@ -1457,7 +1628,7 @@ ${connection.assessment.explanation ? `<p class="proof-index-text">${esc(connect
 <div class="proof-index-list">${items.join('\n')}</div>
 <h3>${model.hypothesisList.length ? 'Proof connections' : 'Connections'} (${connections.length})</h3>
 <div class="proof-index-list">${connections.length ? connections.join('\n') : '<p class="proof-muted">No connections.</p>'}</div>
-${model.hypothesisList.length ? `<h3>Hypotheses and setup (${model.hypothesisList.length})</h3><div class="proof-index-list">${model.hypothesisList.map(relation => `<article data-proof-index-hypothesis="${esc(relation.id)}" data-edge-from="${esc(relation.from)}" data-edge-to="${esc(relation.to)}" data-edge-state="hypothesis" data-edge-kind="${esc(relation.kind)}" data-detail-key="${esc(relation.detail_key)}" class="proof-index-card proof-hypothesis"><h4>${this.hypothesisLink(relation, `${esc(this.nodeLabel(relation.from))} → ${esc(this.nodeLabel(relation.to))}`)}</h4><p>${relation.kind === 'setup' ? 'Declared setup' : 'Recorded hypothesis'}. No separate proof verdict.</p></article>`).join('')}</div>` : ''}
+${model.hypothesisList.length ? `<h3>Hypotheses and setup (${model.hypothesisList.length})</h3><div class="proof-index-list">${model.hypothesisList.map(relation => `<article data-proof-index-hypothesis="${esc(relation.id)}" data-edge-from="${esc(relation.from)}" data-edge-to="${esc(relation.to)}" data-edge-state="hypothesis" data-edge-kind="${esc(relation.kind)}" data-detail-key="${esc(relation.detail_key)}" class="proof-index-card proof-hypothesis"><h4>${this.hypothesisLink(relation, `${this.nodeLabelHtml(relation.from)} → ${this.nodeLabelHtml(relation.to)}`)}</h4><p>${relation.kind === 'setup' ? 'Declared setup' : 'Recorded hypothesis'}. No separate proof verdict.</p></article>`).join('')}</div>` : ''}
 </section>`;
   }
 
@@ -1494,16 +1665,116 @@ ${outgoing.length ? `<details class="proof-disclosure"><summary>Used by (${outgo
 
   connectionLine(connection) {
     const state = displayState(connection.assessment);
-    return `<li>${this.jump(connection.detail_key, `${esc(this.nodeLabel(connection.from))} to ${esc(this.nodeLabel(connection.to))}`)} ${stateBadge(state, reviewDisplay(connection.assessment).label)}</li>`;
+    return `<li>${this.jump(connection.detail_key, `${this.nodeLabelHtml(connection.from)} to ${this.nodeLabelHtml(connection.to)}`)} ${stateBadge(state, reviewDisplay(connection.assessment).label)}</li>`;
   }
 
   nodeHeader(node, reader) {
     reader = reader && refKey(reader.item_ref) === refKey(node.item_ref) ? reader : null;
     return `<div class="proof-detail-owner proof-owner-node k-${esc(node.kind)}" data-proof-owner-node="${esc(node.id)}">
 <p class="proof-owner-kicker">${kindBadge(node.kind)}${this.graph ? ` <button type="button" class="proof-focus-node" data-focus-node="${esc(node.id)}">Show in graph</button>` : ''}</p>
-<h3 class="proof-detail-heading" tabindex="-1">${this.humanLabelHtml(node.item_ref)}</h3>
+${reader?.targets[0] && refKey(reader.targets[0].target_ref) === refKey(node.item_ref) ? '' : `<h3 class="proof-detail-heading" tabindex="-1">${this.humanLabelHtml(node.item_ref)}</h3>`}
 ${reader ? this.readerHtml(node, reader) : `<div data-reader-overview="${esc(node.detail_key)}"><p class="proof-reader-notice">This report supplies the saved statement and evidence without a separate contextual overview.</p>${this.assessmentBlock(node.assessment, {compact:true})}<h4>Saved statement or synopsis</h4>${this.readerField(node.detail_key, 'legacy', node.item_ref, 'statement')}<p class="proof-muted">This saved text is not asserted to be the exact examined target. Supporting evidence remains available below.</p></div>`}
 </div>`;
+  }
+
+  readerFindingTarget(ref) {
+    const target = this.readerRecord(ref)?.body?.target;
+    if (!target) return null;
+    if (Number.isInteger(target.version)) return this.readerRecord(target)?.ref || null;
+    if (!this.unambiguousFindingTargets) {
+      // A saved loose reference can name an exact record only if the
+      // snapshot represents a single revision of that identity.
+      this.unambiguousFindingTargets = new Map();
+      for (const record of this.model.records.values()) {
+        const key = looseKey(record.ref);
+        this.unambiguousFindingTargets.set(key, this.unambiguousFindingTargets.has(key) ? null : record.ref);
+      }
+    }
+    return this.unambiguousFindingTargets.get(looseKey(target)) || null;
+  }
+
+  readerFindingScope(scope, rows) {
+    if (!rows.length) return '';
+    const other = scope === 'other';
+    const ratings = ['severe', 'moderate', 'minor'];
+    const highest = other ? ratings.find(status => rows.some(row => row.display.status === status)) : null;
+    const named = new Map();
+    const qualifications = new Map();
+    for (const {target, display} of rows) {
+      if (target && (!other || display.status === highest)) {
+        named.set(`${refKey(target)}:${display.status}`, `${this.humanLabelHtml(target)} · ${esc(display.label)}`);
+      } else if (!target || !ratings.includes(display.status)) {
+        const label = target ? display.label : `Scope unspecified · ${display.label}`;
+        qualifications.set(label, 1 + (qualifications.get(label) || 0));
+      }
+    }
+    const details = [...named.values(), ...[...qualifications].map(([label, count]) => `${esc(label)}${count > 1 ? ` (${count})` : ''}`)];
+    const tied = highest && new Set(rows.filter(row => row.display.status === highest && row.target).map(row => refKey(row.target))).size > 1;
+    const label = other ? 'Other findings on this card' : 'Selected statements and written proofs';
+    return `<li data-reader-finding-scope="${scope}"><strong>${label} (${rows.length})</strong>${details.length ? `<span>${tied ? 'Tied highest rating: ' : ''}${details.join(' / ')}</span>` : ''}</li>`;
+  }
+
+  readerFindings(key, reader, assessmentId, findingsId) {
+    const statementRefs = new Set(reader.targets.map(target => refKey(target.target_ref)));
+    const selectedRefs = new Set(statementRefs);
+    for (const argument of reader.arguments) {
+      const body = this.readerRecord(argument.argument_ref)?.body;
+      if (argument.relation === 'target' && statementRefs.has(refKey(argument.target_ref))
+          && body?.origin === 'source' && body.lifecycle !== 'retired') {
+        selectedRefs.add(refKey(argument.argument_ref));
+      }
+    }
+    const current = [], history = [];
+    reader.finding_refs.forEach((ref, index) => {
+      const target = this.readerFindingTarget(ref);
+      if (this.isHistoricalFinding(ref)) {
+        history.push(this.findingCard(key, index, ref, target && refKey(target) === refKey(reader.item_ref)));
+      } else {
+        const display = reviewDisplay({review_display:this.model.projection.finding_displays?.[ref.id]});
+        current.push({ref, index, target, display});
+      }
+    });
+    current.sort((left, right) => findingRank(left.display.status) - findingRank(right.display.status) || left.index - right.index);
+    const sourceLimits = reader.source_limit_refs.map((ref, index) => `<div class="proof-reader-issue"><p class="proof-reader-label">Source limitation${this.readerRecord(ref)?.body?.category ? ` · ${this.readerField(key, `source_limit:${index}`, ref, 'category')}` : ''}</p>${this.readerField(key, `source_limit:${index}`, ref, ref.collection === 'sources' ? 'limitation' : 'description')}<p>${this.humanLink(ref, 'Source limitation evidence')}</p></div>`).join('');
+    if (!current.length && !sourceLimits && !history.length) return {control:'', section:''};
+
+    const button = (id, label) => `<button type="button" data-proof-card-focus="${esc(id)}">${label}</button>`;
+    const grouped = new Map();
+    const selected = [], other = [];
+    for (const row of current) {
+      const target = row.target ? refKey(row.target) : '';
+      (selectedRefs.has(target) ? selected : other).push(row);
+      if (!grouped.has(target)) grouped.set(target, []);
+      grouped.get(target).push(row);
+    }
+    const findings = [...grouped.values()].map(rows => {
+      const {target} = rows[0];
+      const heading = !target ? 'Scope unspecified' : this.humanLink(target);
+      return `<div class="proof-reader-finding-target" data-reader-finding-target="${esc(target ? refKey(target) : '')}"><h5>${heading}</h5>${rows.map(({ref, index}) => this.findingCard(key, index, ref, true)).join('')}</div>`;
+    }).join('');
+    const buttonParts = [];
+    if (current.length) buttonParts.push(`${current.length} ${current.length === 1 ? 'finding' : 'findings'}`);
+    if (sourceLimits) buttonParts.push('source limitations');
+    const scopes = this.readerFindingScope('selected', selected) + this.readerFindingScope('other', other);
+    const byId = new Map(current.map(row => [row.ref.id, row]));
+    const ratingScope = (assessment) => {
+      const rating = assessment.review_display;
+      const rows = (rating?.finding_refs || []).map(id => byId.get(id));
+      if (rows.some(row => !row || row.display.status === 'historical')) return '';
+      const rated = rows.filter(row => row.display.status === rating.status);
+      if (!rated.length || rated.some(row => !row.target)) return '';
+      const targets = new Map(rated.map(({target}) => [refKey(target), target]));
+      if (targets.size === 1) return `Rating applies to “${this.humanLabelHtml(rated[0].target)}”`;
+      const selectedCount = [...targets.keys()].filter(target => selectedRefs.has(target)).length;
+      if (selectedCount > 0 && selectedCount < targets.size) return 'Findings on selected statements or proofs and related material';
+      return selectedCount ? 'Highest rating across several selected statements or proofs' : 'Highest rating across related targets on this card';
+    };
+    const control = buttonParts.length ? `<div class="proof-reader-finding-control">${button(findingsId, `Read ${buttonParts.join(' and ')}`)}${scopes ? `<ul class="proof-reader-finding-scope">${scopes}</ul>` : ''}</div>` : '';
+    const section = `<section class="proof-reader-findings"><h4 id="${esc(findingsId)}" tabindex="-1">Findings and limitations on this card</h4>
+${control ? button(assessmentId, 'Back to assessment') : ''}
+${findings}${sourceLimits}${this.earlierFindings(history.join(''))}
+</section>`;
+    return {control, section, ratingScope};
   }
 
   readerHtml(node, reader) {
@@ -1515,22 +1786,26 @@ ${reader ? this.readerHtml(node, reader) : `<div data-reader-overview="${esc(nod
       const selected = this.readerRecord(target.statement_ref)?.body?.statement;
       const different = JSON.stringify(selected) !== JSON.stringify(body.statement);
       return `<section class="proof-reader-target" data-reader-target="${index}" data-reader-exact-state="${esc(target.exact_state)}" data-reader-target-ref="${esc(refKey(target.target_ref))}" data-reader-statement-ref="${esc(refKey(target.statement_ref))}" data-reader-spec-ref="${esc(target.spec_ref ? refKey(target.spec_ref) : '')}">
-<h4>${index ? 'Audited part or target: ' : ''}${this.readerField(key, context, target.target_ref, 'label')}</h4>
-<p class="proof-reader-label">${target.exact_state === 'registered' ? 'Exact audited statement' : 'Saved statement or synopsis'}</p>
+${index === 0 && refKey(target.target_ref) === refKey(node.item_ref) ? `<h3 class="proof-detail-heading" tabindex="-1">${this.readerField(key, context, target.target_ref, 'label')}</h3>` : `<h4>${index ? 'Part or target: ' : ''}${this.readerField(key, context, target.target_ref, 'label')}</h4>`}
+<p class="proof-reader-label">${target.exact_state === 'registered' ? 'Statement selected for review' : 'Saved statement or synopsis'}</p>
 ${readingSection({role:'statement',bodyHtml:this.readerField(key, context, target.statement_ref, target.statement_field)})}
 ${selected === undefined || selected === null ? '<p class="proof-reader-notice">The pinned statement examined by this assessment is unavailable in this report.</p>' : ''}
 ${target.exact_state !== 'registered' ? `<p class="proof-reader-notice">A registered exact target is unavailable${target.exact_state === 'draft' ? '; the target specification is still a draft' : ''}.</p>` : ''}
-${this.readerSources(target.spec_ref, 'statement') || this.readerSources(target.statement_ref, 'statement')}
+${this.readerSources(target.spec_ref, 'statement', {local:true}) || this.readerSources(target.statement_ref, 'statement', {local:true})}
 ${different ? `<details class="proof-reader-context"><summary>Current saved synopsis</summary>${this.readerField(key, `${context}:synopsis`, target.target_ref, 'statement')}</details>` : ''}
 </section>`;
     }).join('');
     const strategy = this.readerRecord(reader.strategy_ref)?.body?.proof_idea;
-    const strategyHtml = strategy ? `<section class="proof-reader-strategy proof-reading-section proof-logic-section"><h4>Proof idea</h4>${this.readerField(key, 'strategy', reader.strategy_ref, 'proof_idea')}${this.readerSources(reader.strategy_ref, 'proof')}<p class="proof-muted">Saved explanation; it supplies no additional proof support.</p></section>` : '';
-    const findingRows = reader.finding_refs.map((ref, index) => ({historical:this.isHistoricalFinding(ref), html:this.findingCard(key, index, ref)}));
-    const findings = findingRows.filter(row => !row.historical).map(row => row.html).join('');
-    const historicalFindings = findingRows.filter(row => row.historical).map(row => row.html).join('');
-    const sourceLimits = reader.source_limit_refs.map((ref, index) => `<div class="proof-reader-issue"><p class="proof-reader-label">Source limitation${this.readerRecord(ref)?.body?.category ? ` · ${this.readerField(key, `source_limit:${index}`, ref, 'category')}` : ''}</p>${this.readerField(key, `source_limit:${index}`, ref, ref.collection === 'sources' ? 'limitation' : 'description')}<p>${this.humanLink(ref, 'Source limitation evidence')}</p></div>`).join('');
-    const setup = reader.targets.map((target, index) => target.scope_chain.length ? `<section class="proof-reader-setup"><h5>Hypotheses and setup for ${this.humanLink(target.target_ref)}</h5>${this.readerScopes(key, `target:${index}`, target.scope_chain, {deduplicate:true,seed:true,foldPremises:true})}</section>` : '').join('');
+    const strategyHtml = strategy ? `<section class="proof-reader-strategy proof-reading-section proof-logic-section"><h4>Proof idea</h4>${this.readerField(key, 'strategy', reader.strategy_ref, 'proof_idea')}${this.readerSources(reader.strategy_ref, 'proof', {local:true})}</section>` : '';
+    const focusKey = encodeURIComponent(JSON.stringify([key, node.id]));
+    const assessmentId = `proof-card-assessment-${focusKey}`, findingsId = `proof-card-findings-${focusKey}`;
+    const findings = this.readerFindings(key, reader, assessmentId, findingsId);
+    const setup = reader.targets.map((target, index) => {
+      const scopeEvidence = [];
+      const setupHtml = this.readerScopes(key, `target:${index}`, target.scope_chain, {deduplicate:true,seed:true,foldPremises:true,evidence:scopeEvidence});
+      const evidence = scopeEvidence.length ? `<details class="proof-reader-context"><summary>Setup evidence for ${this.humanLabelHtml(target.target_ref)}</summary>${scopeEvidence.join('')}</details>` : '';
+      return setupHtml ? `<section class="proof-reader-setup"><h5>Hypotheses and setup for ${this.humanLabelHtml(target.target_ref)}</h5>${setupHtml}${evidence}</section>` : evidence;
+    }).join('');
     const applications = reader.applications.map((app, index) => ({app, index}));
     const associated = new Set();
     const routes = reader.arguments.map((argument, index) => {
@@ -1542,21 +1817,30 @@ ${different ? `<details class="proof-reader-context"><summary>Current saved syno
     const remaining = applications.filter(({index}) => !associated.has(index));
     const primaryTarget = reader.targets.findIndex(target => refKey(target.target_ref) === refKey(node.item_ref)
       && JSON.stringify(target.assessment) === JSON.stringify(node.assessment));
+    const targetAssessment = (target, index) => {
+      const context = `target:${index}`;
+      const options = {aggregate:true, opening:true, openingTarget:true, exactState:target.exact_state, showQualification:!target.support_explanation,
+        findingScope:findings.ratingScope?.(target.assessment)};
+      return this.readerAssessment(key, context, target.assessment, options) + this.readerSupport(key, context, target.support_explanation);
+    };
     return `<div class="proof-reader-overview" data-reader-overview="${esc(key)}">
 ${targets}
-<section class="proof-reader-audit"><h4>Review</h4>${findings || sourceLimits ? `<h5>Material issues and limitations</h5>${findings}${sourceLimits}` : ''}${primaryTarget >= 0 ? this.readerAssessment(key, `target:${primaryTarget}`, node.assessment) + this.readerSupport(key, `target:${primaryTarget}`, reader.targets[primaryTarget].support_explanation) : this.assessmentBlock(node.assessment, {compact:true})}
+<section class="proof-reader-audit"><h4 id="${esc(assessmentId)}" tabindex="-1">Assessment</h4>
+${primaryTarget >= 0 ? targetAssessment(reader.targets[primaryTarget], primaryTarget) : this.assessmentBlock(node.assessment, {compact:true,aggregate:true,opening:true,findingScope:findings.ratingScope?.(node.assessment)})}
 ${node.assessment.label === 'stale' && node.assessment.explanation === 'stale' ? '<p class="proof-muted proof-stale-hint">This status summary does not identify which change made the examination stale. The earlier opinion does not establish a completed current examination.</p>' : ''}
-${reader.targets.map((target, index) => index === primaryTarget ? '' : `<div class="proof-reader-target-assessment"><p class="proof-reader-label">${this.humanLink(target.target_ref)}: target assessment</p>${this.readerAssessment(key, `target:${index}`, target.assessment)}${this.readerSupport(key, `target:${index}`, target.support_explanation)}</div>`).join('')}
-${this.earlierFindings(historicalFindings)}
+${reader.targets.map((target, index) => index === primaryTarget ? '' : `<div class="proof-reader-target-assessment"><h5>${this.humanLabelHtml(target.target_ref)}: target assessment</h5>${targetAssessment(target, index)}</div>`).join('')}
+${findings.control}
 </section>
 ${strategyHtml}
-<section class="proof-reader-dependencies"><h4>Prerequisites</h4><p class="proof-muted">Recorded inputs and their applicable contexts; this list does not establish joint sufficiency.</p>
+<section class="proof-reader-dependencies"><h4>Inputs shown for this result</h4>
 ${setup}
 ${routes}
 ${reader.provenance_groups?.length ? `<details class="proof-reader-context"><summary>Recorded inference groups without an argument</summary><p class="proof-muted">These preserve recorded joint or case context. They do not establish a verified argument.</p>${reader.provenance_groups.map((group,index) => this.readerGroup(key, `provenance_group:${index}`, group)).join('')}</details>` : ''}
-${remaining.length ? `<section class="proof-reader-route"><h5>Connections without a recorded argument association</h5>${this.readerApplications(key, remaining, reader.item_ref)}</section>` : ''}
+${remaining.length ? `<section class="proof-reader-route"><h5>Connections without a recorded argument association</h5>${this.readerApplications(key, remaining, reader.item_ref, reader.provenance_groups)}</section>` : ''}
 ${!reader.arguments.length && !applications.length ? '<p class="proof-muted">No supplier applications or proof routes were recorded.</p>' : ''}
-</section></div>`;
+</section>
+${findings.section}
+</div>`;
   }
 
   readerGroup(key, context, group) {
@@ -1566,21 +1850,26 @@ ${!reader.arguments.length && !applications.length ? '<p class="proof-muted">No 
   readerArgument(key, reader, argument, index, rows, body) {
     const context = `argument:${index}`;
     const relation = {target:'Argument for an opening target', linked_intermediate:'Intermediate argument connected to an opening target', subsidiary:'Owned subsidiary material; no recorded inference chain connects it to an opening target', unassociated:'Argument association unavailable'}[argument.relation];
-    const title = `${this.readerField(key, context, argument.argument_ref, 'label')} <span class="proof-muted">(${this.readerField(key, context, argument.argument_ref, 'origin')})</span>`;
-    const contents = `<p class="proof-muted">${esc(relation)} · Target: ${this.humanLink(argument.target_ref)}${argument.relation === 'linked_intermediate' && argument.reaches_target_refs.length ? `. Recorded route reaches: ${argument.reaches_target_refs.map(ref => this.humanLink(ref)).join(', ')}` : ''}</p>
-${this.readerScopes(key, context, argument.scope_chain, {deduplicate:true,seed:body.lifecycle !== 'retired' && ['target','linked_intermediate'].includes(argument.relation)})}
-${this.readerApplications(key, rows.filter(({app}) => app.from_ref.collection !== 'items' || this.readerRecord(app.from_ref)?.body?.owner_id !== reader.item_ref.id), reader.item_ref)}
+    const title = `${this.readerField(key, context, argument.argument_ref, 'label')}${body.origin === 'source' ? '' : ` <span class="proof-muted">(${this.readerField(key, context, argument.argument_ref, 'origin')})</span>`}`;
+    const scopeEvidence = [];
+    const setup = this.readerScopes(key, context, argument.scope_chain, {deduplicate:true,
+      seed:body.lifecycle !== 'retired' && ['target','linked_intermediate'].includes(argument.relation),evidence:scopeEvidence});
+    const contents = `<p class="proof-muted">${esc(relation)}${refKey(argument.target_ref) === refKey(reader.item_ref) ? '' : ` · Target: ${this.humanLink(argument.target_ref)}`}${argument.relation === 'linked_intermediate' && argument.reaches_target_refs.length ? `. Recorded route reaches: ${argument.reaches_target_refs.map(ref => this.humanLink(ref)).join(', ')}` : ''}</p>
+${setup}
+${this.readerApplications(key, rows.filter(({app}) => app.from_ref.collection !== 'items' || this.readerRecord(app.from_ref)?.body?.owner_id !== reader.item_ref.id), reader.item_ref, argument.groups)}
 <details class="proof-reader-context"><summary>Argument structure and local proof contexts</summary><p class="proof-muted">Stable inventory of recorded inferences, not a reconstructed proof sequence.</p>
+${body.origin === 'source' ? `<p>Argument origin: ${this.readerField(key, context, argument.argument_ref, 'origin')}</p>` : ''}
 ${body.final_group_id ? `<p>Recorded final inference: ${this.humanLink({collection:'groups',id:body.final_group_id})}</p>` : '<p class="proof-muted">No final inference is registered for this argument.</p>'}
+${scopeEvidence.join('')}
 ${argument.groups.map((group, gi) => this.readerGroup(key, `${context}:group:${gi}`, group)).join('')}
-${this.readerApplications(key, rows.filter(({app}) => app.from_ref.collection === 'items' && this.readerRecord(app.from_ref)?.body?.owner_id === reader.item_ref.id), reader.item_ref)}
+${this.readerApplications(key, rows.filter(({app}) => app.from_ref.collection === 'items' && this.readerRecord(app.from_ref)?.body?.owner_id === reader.item_ref.id), reader.item_ref, argument.groups)}
 <p>${this.humanLink(argument.argument_ref, 'Argument evidence')}</p>${this.readerSources(argument.argument_ref)}
 </details>`;
     const attrs = `data-reader-route="${index}" data-reader-route-ref="${esc(refKey(argument.argument_ref))}" data-reader-route-relation="${esc(argument.relation)}" data-reader-route-target="${esc(refKey(argument.target_ref))}"`;
     return body.lifecycle === 'retired' || argument.relation === 'subsidiary' ? `<details class="proof-reader-route proof-reader-context" ${attrs}><summary>${body.lifecycle === 'retired' ? 'Historical route: ' : 'Subsidiary argument: '}${title}</summary>${contents}</details>` : `<section class="proof-reader-route" ${attrs}><h5>${title}</h5>${contents}</section>`;
   }
 
-  readerApplications(key, rows, targetRef) {
+  readerApplications(key, rows, targetRef, groupDetails = []) {
     const groups = new Map();
     for (const row of rows) {
       const id = row.app.group_ref ? refKey(row.app.group_ref) : '';
@@ -1591,7 +1880,10 @@ ${this.readerApplications(key, rows.filter(({app}) => app.from_ref.collection ==
       const group = members[0].app.group_ref;
       const kind = this.readerRecord(group)?.body?.kind;
       const label = kind === 'joint' ? 'All inputs in this recorded group' : kind === 'cases' ? 'Case analysis' : 'Recorded inference context';
-      return `${group ? `<p class="proof-reader-group-label">${this.humanLink(group, label)}</p>` : ''}<div class="proof-reader-inputs">${members.map(({app,index}) => this.readerApplication(key, app, index, targetRef)).join('')}</div>`;
+      const groupLabel = group ? `<p class="proof-reader-group-label">${kind === 'joint' ? label : this.humanLink(group, label)}</p>` : '';
+      const groupEvidence = kind === 'joint' && !groupDetails.some(detail => refKey(detail.group_ref) === refKey(group))
+        ? `<details class="proof-reader-context"><summary>Inference details</summary><p>${this.humanLink(group, 'Inference evidence')}</p></details>` : '';
+      return `${groupLabel}<div class="proof-reader-inputs">${members.map(({app,index}) => this.readerApplication(key, app, index, targetRef)).join('')}</div>${groupEvidence}`;
     }).join('');
   }
 
@@ -1603,6 +1895,11 @@ ${this.readerApplications(key, rows.filter(({app}) => app.from_ref.collection ==
     const sameTarget = targetRef && refKey(app.to_ref) === refKey(targetRef);
     const kind = this.readerRecord(app.from_ref)?.body?.kind;
     const role = kind === 'assumption' ? 'Assumed input' : kind === 'definition' ? 'Declared setup' : 'Supporting input';
+    const scopeEvidence = [];
+    const setup = this.readerScopes(key, context, app.scope_chain, {deduplicate:true,evidence:scopeEvidence});
+    const evidence = `${sameTarget ? recipient : ''}${this.readerAssessment(key, context, app.assessment)}
+${scopeEvidence.join('')}<p>${this.humanLink(app.application_ref || app.use_ref, 'Inspect exact application and checks')}</p>${this.readerSources(app.use_ref, undefined, {inline:true})}`;
+    const qualification = localQualification(app.assessment, undefined, true);
     const content = `<div class="proof-reader-application" data-reader-application="${index}" data-reader-relation="${esc(app.relation)}" data-reader-from="${esc(refKey(app.from_ref))}" data-reader-to="${esc(refKey(app.to_ref))}" data-reader-argument="${esc(app.argument_ref ? refKey(app.argument_ref) : '')}" data-reader-group="${esc(app.group_ref ? refKey(app.group_ref) : '')}">
 <h6><span class="proof-premise-role">${role}</span> ${this.readerNamedLink(key, `${context}:from`, app.from_ref)}</h6>
 ${sameTarget ? '' : recipient}
@@ -1610,14 +1907,12 @@ ${!app.application_ref ? '<p class="proof-muted">Recorded summary connection; th
 ${this.readerField(key, context, app.use_ref, 'reason')}
 ${['regime','uncertainty'].map(field => this.readerRecord(app.use_ref)?.body?.[field] ? `<p class="proof-reader-label">${field === 'regime' ? 'Restriction' : 'Uncertainty'}</p>${this.readerField(key, context, app.use_ref, field)}` : '').join('')}
 ${app.application_ref ? `${this.readerRecord(app.application_ref)?.body?.needed_form ? `<details class="proof-reader-context"><summary>Exact required form and conditions</summary>${this.readerField(key, context, app.application_ref, 'needed_form')}</details>` : ''}` : ''}
-${this.readerScopes(key, context, app.scope_chain, {deduplicate:true})}
+${setup}
 <p class="proof-application-status">${stateBadge(display.color, display.label)}${app.assessment.availability ? ` <span>Support: ${esc(app.assessment.availability)}</span>` : ''}</p>
-${this.readerSupport(key, context, app.support_explanation)}
+${qualification ? `<p class="proof-reader-notice" data-proof-local-qualification>${esc(qualification)}</p>` : ''}
+${this.readerSupport(key, context, app.support_explanation, evidence)}
 ${refined ? `<p>Explained by ${app.refined_use_refs.map(ref => this.humanLink(ref, 'detailed application')).join(', ')}. The summary is retained as context.</p>` : ''}
 ${app.summary_use_refs.length ? `<p>Refines ${app.summary_use_refs.map(ref => this.humanLink(ref, 'recorded summary')).join(', ')}.</p>` : ''}
-<details class="proof-reader-context"><summary>Application assessment and evidence</summary>
-${sameTarget ? recipient : ''}${this.readerAssessment(key, context, app.assessment)}
-<p>${this.humanLink(app.application_ref || app.use_ref, 'Inspect exact application and checks')}</p>${this.readerSources(app.use_ref)}</details>
 </div>`;
     return refined ? `<details class="proof-reader-context"><summary>Summary connection represented by detailed applications</summary>${content}</details>` : content;
   }
@@ -1786,30 +2081,26 @@ ${obligation.role === 'primary' ? this.assessmentBlock(obligation.assessment) : 
   }
 
   reviewLimitsHtml() {
-    const limits = this.reviewLimits(), notes = this.savedLimitations();
-    if (!limits.length && !notes.length) return '';
+    const limits = this.reviewLimits();
+    if (!limits.length) return '';
     const rows = limits.map(({task,consequence}) => {
       const location = task.location;
       const link = location ? this.jump(location.detail_key, this.humanLabelHtml(location.ref), {section:location.section_key,record:refKey(location.ref)}) : this.humanLink(task.target);
-      const pending = ['independent','coordinator'].includes(task.role) && task.kind !== 'source_fidelity'
-        && task.outcome === 'supported' && task.freshness !== 'current' && task.dependency_support === 'available';
-      const html = '<li data-proof-review-limit="' + esc(task.id) + '" data-proof-review-kind="' + esc(task.kind || '') + '" data-proof-review-target="' + esc(looseKey(task.target)) + '"><strong>' + link + '</strong>: ' + esc(consequence) + '</li>';
-      return {pending, html};
+      return `<li data-proof-review-limit="${esc(task.id)}" data-proof-review-kind="${esc(task.kind || '')}" data-proof-review-target="${esc(looseKey(task.target))}"><strong>${link}</strong>: ${esc(consequence)}</li>`;
     });
-    const visibleRows = rows.filter(row => !row.pending).map(row => row.html).join('')
-      + notes.map(({index,note}) => '<li data-proof-limitation data-proof-limitation-index="' + index + '">' + esc(note) + '</li>').join('');
-    const pendingRows = rows.filter(row => row.pending).map(row => row.html).join('');
-    return '<details class="proof-reader-context" open data-reader-review-limits><summary>Current examination limits</summary>'
-      + (visibleRows ? '<ul>' + visibleRows + '</ul>' : '')
-      + (pendingRows ? '<details class="proof-reader-context" data-reader-pending-review-details><summary>Pending review details</summary><ul>' + pendingRows + '</ul></details>' : '')
-      + '</details>';
+    return `<details class="proof-reader-context" data-reader-review-limits><summary>Per-target examination limits</summary><ul>${rows.join('')}</ul></details>`;
   }
 
   searchEntries() {
     const seen = new Set();
-    return this.model.projection.record_locations.flatMap(saved => {
+    const {projection, records, recordsByLoose, sourceFiles} = this.model;
+    const paperId = recordsByLoose.get(`audits:${projection.audit_id}`)?.body.paper_id;
+    const sourceHint = statementSearchHints(paperId == null ? [] : sourceFiles ?? projection.records
+      .filter(record => record.ref.collection === 'sources' && record.body.paper_id === paperId)
+      .map(record => record.body.path));
+    return projection.record_locations.flatMap(saved => {
       const location = this.locationsByPinned.get(refKey(saved.ref));
-      const key = refKey(location.ref), record = this.model.records.get(key);
+      const key = refKey(location.ref), record = records.get(key);
       const detail = location.detail_key, section = location.section_key;
       const identity = JSON.stringify([key,detail,section]);
       if (!record || seen.has(identity)) return [];
@@ -1818,8 +2109,34 @@ ${obligation.role === 'primary' ? this.assessmentBlock(obligation.assessment) : 
       const owner = owners.map(row => row.type === 'node' ? row.node.label : this.nodeLabel(row.connection.from) + ' applied to ' + this.nodeLabel(row.connection.to)).join('; ') || 'Paper evidence';
       const text = this.content.text(record);
       if (!text) return [];
-      return [{key, aliases:[key, record.ref.id], label:this.content.title(record), detail, section, owner, text,
-        isDirectResult:this.nodeDetailsByPinned.get(key) === detail}];
+      const isDirectResult = this.nodeDetailsByPinned.get(key) === detail;
+      const aliases = [key, record.ref.id, ...(isDirectResult ? record.body.aliases || [] : [])];
+      const entry = {key, aliases, label:this.content.title(record), detail, section, owner, text, isDirectResult};
+      if (isDirectResult) {
+        if (record.body.kind === 'external_result') return [{...entry, statementSource: null}];
+        const resolvePassage = passage => {
+          const [pin, anchor] = this.readerPassageAnchor(passage);
+          const source = this.readerAnchorSource(anchor?.body);
+          const pinned = Number.isInteger(anchor?.ref.version) && Number.isInteger(anchor?.body.source_version);
+          return {
+            path: source?.paper_id === paperId ? source?.path : null,
+            label: anchor?.body.locator?.label,
+            pinned,
+            // Canonical passages carry an anchor ID. The frozen projection
+            // provides its version, while an explicit pin must resolve exactly.
+            frozen: pinned && (pin.version === undefined || pin.version === anchor.ref.version),
+          };
+        };
+        const passages = record.body.passages || [];
+        const statements = passages.filter(passage => passage?.role === 'statement').map(resolvePassage);
+        const ownedProofPaths = sourceFiles && record.ref.collection === 'items' && statements.every(passage => passage.frozen)
+          ? passages.filter(passage => passage?.role === 'proof').map(resolvePassage)
+            .filter(passage => passage.frozen).map(passage => passage.path) : [];
+        Object.assign(entry, sourceHint(statements, record.body.kind, {
+          allowMixed: statements.every(passage => passage.pinned), itemLabel: entry.label, ownedProofPaths,
+        }));
+      }
+      return [entry];
     });
   }
 
@@ -1843,21 +2160,66 @@ ${obligation.role === 'primary' ? this.assessmentBlock(obligation.assessment) : 
     const notes = this.model.sourceCaptureNotes, links = this.sourceReviewLinks();
     if (!notes.length && !links.length) return '';
     const captures = notes.length ? `<h4>Captured source text</h4><p>These notes describe captured text; source comparisons and mathematical assessments are reported separately.</p><ul>${notes.map((note, index) => {
-      const locator = Object.entries(note.locator).map(([key, value]) => `${humanize(key)}: ${isString(value) ? value : JSON.stringify(value)}`).join(', ') || 'Saved source locator';
+      const locator = Object.entries(note.locator).filter(([, value]) => value !== null && value !== '')
+        .map(([key, value]) => `${humanize(key)}: ${isString(value) ? value : JSON.stringify(value)}`).join(', ') || 'Saved source locator';
       return `<li data-source-capture-note="${index}" data-source-ref="${esc(JSON.stringify(note.source_ref))}" data-source-path="${esc(JSON.stringify(note.source_path))}" data-source-locator="${esc(JSON.stringify(note.locator))}" data-source-anchor-refs="${esc(JSON.stringify(note.anchor_refs))}"><span data-source-capture-description>${esc(note.description)}</span> <span class="proof-muted" data-source-capture-locator>${esc((note.source_path ? `${note.source_path}: ` : '') + locator)}</span></li>`;
     }).join('')}</ul>` : '';
     return `<details class="proof-build-disclosure" data-source-evidence><summary>Source evidence</summary>${captures}${links.length ? `<h4>Saved source-review notes</h4><ul>${links.map(link => `<li>${link}</li>`).join('')}</ul>` : ''}</details>`;
   }
 
   readerReportState() {
-    const summary = this.model.summary;
+    const {summary, build, projection} = this.model;
+    const mode = summary.scope.mode;
+    const requested = projection.audit_id === null ? 'No audit selected.' :
+      ({full: 'Full paper requested.', focused: 'Focused audit requested.', triage: 'Triage requested.'}[mode] || 'Requested scope is in the audit summary.');
+    const coverage = build.kind === 'working' && ({full: 'Whole-paper coverage is unconfirmed.',
+      focused: 'Completion of the requested focus is unconfirmed.', triage: 'Triage records preliminary review.'}[mode]);
+    const note = build.finalization?.partial_note;
+    const reportedLimit = note ? `<p class="proof-coverage-limit"><strong>Reported coverage limit</strong> <span data-reader-partial-note>${esc(note)}</span></p>` : '';
     const limits = [...(summary.factual?.source_limits || []).map(row => `${row.source_path || row.label}: ${row.description}`), ...(summary.factual?.independent_review?.qualification_limitations || [])];
     const independent = summary.factual?.independent_review;
     const nodes = this.model.nodeList.length, connections = this.model.connectionList.length;
     const mapState = this.model.hypothesisList.length ? `${nodes} results, ${connections} proof connections and ${this.model.hypothesisList.length} hypothesis/setup relationships are shown in the recorded map.` : !nodes ? 'No results have been recorded in this report.' : !connections
       ? `${nodes} results are recorded, but no connections between them are recorded. This does not establish that the results are independent.`
       : `${nodes} results and ${connections} connections are shown in the recorded map.`;
-    return `<section class="proof-report-state" data-reader-report-state><p><strong>${this.model.build.kind === 'release' ? 'Release report' : 'Working report'}</strong> · ${summary.progress.process_complete ? 'Registered examinations complete.' : 'Registered examinations incomplete.'} Mathematical support is stated separately for each result and application.${this.model.build.kind === 'working' ? ' This working report does not establish completion of the promised audit scope.' : ''}</p><p class="proof-muted">${mapState} Assessments reflect LLM mathematical understanding, not formal proof verification.</p>${independent ? `<p data-reader-review-level>${esc(independent.explanation ?? `Independent review: ${REVIEW_LABELS[independent.state]}.`)}</p>` : ''}${limits.length ? `<ul>${[...new Set(limits)].map(note => `<li>${esc(note)}</li>`).join('')}</ul>` : ''}${this.reviewLimitsHtml()}</section>`;
+    const savedLimits = this.savedLimitations().map(({index,note}) => `<li data-proof-limitation data-proof-limitation-index="${index}">${esc(note)}</li>`);
+    return `<section class="proof-report-state" data-reader-report-state><p><strong>Proof Check</strong> · <strong data-reader-build-kind>${build.kind === 'release' ? 'Release report' : 'Working report'}</strong> <span data-reader-requested-scope>${esc(requested)}</span> <span data-reader-examination-progress>${registeredExaminationText(summary.progress)}</span>${coverage ? ` <span data-reader-coverage-caveat>${esc(coverage)}</span>` : ''}</p>
+${reportedLimit}
+<p data-reader-review-level>${esc(independent ? independent.explanation ?? `Independent review: ${REVIEW_LABELS[independent.state]}.` : 'Independent review status is unavailable.')}</p>
+${limits.length || savedLimits.length ? `<ul>${[...new Set(limits)].map(note => `<li>${esc(note)}</li>`).join('')}${savedLimits.join('')}</ul>` : ''}
+<p class="proof-muted">${mapState} These are LLM assessments of the mathematics. Formal proof verification was outside the scope of this report.</p></section>`;
+  }
+
+  mathDiagnosticsHtml() {
+    const {mathDiagnostics, mathDiagnosticSummary: summary} = this.model;
+    if (!mathDiagnostics.length) {
+      if (!summary?.total) return '';
+      const reasons = [...new Set(summary.messages.map(message => mathDisplayReason(undefined, message)))];
+      const technical = summary.messages.length ? `<ul>${summary.messages.slice(0, 8).map(message => `<li>${esc(message)}</li>`).join('')}</ul>` : '';
+      return mathDisplayNotes({...summary, messages:reasons.length ? reasons : ['The display could not typeset some saved LaTeX.']}, '', technical);
+    }
+    const groups = new Map();
+    for (const entry of mathDiagnostics) {
+      const reason = mathDisplayReason(entry.kind, entry.reason);
+      if (!groups.has(reason)) groups.set(reason, []);
+      groups.get(reason).push(entry);
+    }
+    const visible = [...groups].slice(0, 5);
+    const fieldName = entry => humanize(entry.field_path.split('.')[0]);
+    const rows = visible.map(([reason, entries]) => `<li>${esc(reason)}<ul>${entries.slice(0, 3).map(entry => {
+      const ref = {collection:entry.collection,id:entry.record_id,version:entry.record_version};
+      return `<li>${this.humanLink(ref)} · ${esc(fieldName(entry))}<br><code>${esc(entry.excerpt)}</code></li>`;
+    }).join('')}</ul></li>`).join('');
+    const technicalRows = [...new Set(mathDiagnostics.map(entry => entry.reason))].slice(0, 8)
+      .map(reason => `<li>${esc(reason)}</li>`).join('');
+    const messages = visible.map(([reason, entries]) => `${entries.length} ${entries.length === 1 ? 'expression uses' : 'expressions use'} literal LaTeX. ${reason}`);
+    return mathDisplayNotes({messages, groups_truncated:summary?.groups_truncated || groups.size > 5 || visible.some(([, entries]) => entries.length > 3)},
+      `<ul>${rows}</ul>`, `<ul>${technicalRows}</ul>`);
+  }
+
+  cycleContextHtml() {
+    if (this.model.layout.mode !== 'cyclic') return '';
+    return '<p class="proof-trace-note" data-proof-cycle-note>Some recorded connections form a loop. Return arrows keep their recorded direction. Read the support and conditions on each connection before drawing conclusions about circularity.</p>';
   }
 
   page(fontStyle) {
@@ -1868,11 +2230,11 @@ ${obligation.role === 'primary' ? this.assessmentBlock(obligation.assessment) : 
       .flatMap(record => [record.body.excerpt, record.body.excerpt.replace(/\s+/gu, ' ').trim()]);
     const requestedItems = new Set(model.summary.scope.target_refs.filter((ref) => ref.collection === 'items').map((ref) => ref.id));
     const requested = model.nodeList.filter(node => requestedItems.has(node.item_ref?.id)).map(node => node.id);
-    const beforeGraph = `<div id="proof-main" class="proof-reader proof-audit">${this.readerReportState()}${mathDisplayNotes(model.mathDiagnosticSummary)}<details class="proof-build-disclosure proof-findings-disclosure" data-proof-findings><summary>Findings</summary>${this.summaryHtml()}</details>${this.graph && model.layout.reasons.length ? `<ul class="proof-reasons">${model.layout.reasons.map((reason) => `<li>${esc(reason)}</li>`).join('')}</ul>` : ''}</div>
+    const beforeGraph = `<div id="proof-main" class="proof-reader proof-audit">${this.readerReportState()}${this.findingsHtml()}${this.reviewLimitsHtml()}${this.mathDiagnosticsHtml()}${this.cycleContextHtml()}</div>
+${scientificSearchPanel()}
 ${this.graph ? viewControls({traceHtml:`<p class="proof-trace-note">Tracing follows recorded ${model.hypothesisList.length ? 'proof applications and hypothesis/setup relationships' : 'connections'}, including alternative routes. It identifies supporting or potentially affected results; it does not establish a complete or verified proof route.</p>`}) : ''}
 <h2 id="proof-graph-heading" class="proof-visually-hidden">Dependency graph</h2><p id="proof-graph-desc" class="proof-visually-hidden">Major results and their recorded uses${model.hypothesisList.length ? ' and hypotheses/setup' : ''}. Proof connection colors describe issue severity and checked status; logical support and review limits are stated separately.</p>`;
     const afterGraph = `<div class="proof-reader proof-audit">${this.graph ? this.legendHtml() : this.indexHtml()}
-${scientificSearchPanel()}
 ${this.detailsHtml()}
 ${this.sourceEvidenceHtml()}
 <footer class="proof-footer">
@@ -1887,13 +2249,13 @@ ${readerSearchData(searchEntries, { excerptCandidates })}
     // It has no identity-bearing elements and is never presented as a graph.
     const svg = this.graph ? this.svgHtml() : '<svg class="proof-index-placeholder" viewBox="0 0 100 100" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"></svg>';
     const targets = [
-      ...model.nodeList.map(node => ({key:node.detail_key,articleId:this.detailId(node.detail_key),nodeId:node.id})),
+      ...model.nodeList.map(node => ({key:node.detail_key,articleId:this.detailId(node.detail_key),nodeId:node.id,record:refKey(node.item_ref)})),
       ...model.connectionList.map(edge => ({key:edge.detail_key,articleId:this.detailId(edge.detail_key),edgeId:edge.id})),
-      ...model.hypothesisList.filter(edge => !edge.proof_connection_id).map(edge => ({key:`hyp:${edge.id}`,articleId:this.detailId(edge.detail_key),edgeId:edge.id,hypothesisId:edge.id})),
+      ...model.hypothesisList.filter(edge => !edge.proof_connection_id).map(edge => ({key:`hyp:${edge.id}`,detailKey:edge.detail_key,articleId:this.detailId(edge.detail_key),edgeId:edge.id,hypothesisId:edge.id})),
       ...[...model.details.keys()].filter(key => !this.owners.has(key)).map(key => ({key,articleId:this.detailId(key)})),
     ];
     return archifyPage({ templatePath: TEMPLATE_PATH, title: model.title, svg, beforeGraph, afterGraph,
-      resultsHtml:auditResults(model.nodeList, model.connectionList, requested, !!this.graph, key => this.detailId(key)),
+      resultsHtml:auditResults(model.nodeList, model.connectionList, requested, !!this.graph, node => this.humanLabelHtml(node.item_ref)),
       runtime: readerRuntime({targets,graphAvailable:!!this.graph}), data, fontStyle, index: !this.graph });
   }
 }
@@ -2006,11 +2368,17 @@ export function representationReceipt(model, scan) {
   let renderInput = null;
   try { renderInput = inputScripts.length === 1 ? JSON.parse(inputScripts[0].text) : null; } catch { renderInput = null; }
   check('render_input_script', inputScripts.length === 1 && inputScripts[0].attrs.type === 'application/json' && renderInput !== null && JSON.stringify(renderInput) === JSON.stringify({ title: model.title, build: model.build }) && !/[<>&]/.test(inputScripts[0].text), 'script#proof-render-input is missing, duplicated, or does not hold {title, build}');
-  const nativeControls = ['btn-theme', 'btn-present', 'btn-export', 'btn-node-finder', 'btn-overview-map', 'btn-route-probe', 'btn-reach-upstream', 'btn-reach-downstream', 'focus-chip'];
+  const nativeControls = ['btn-theme', 'btn-export', 'proof-search-trigger', 'btn-diagram-guide',
+    'btn-overview-map', 'btn-route-probe', 'node-finder', 'btn-reach-upstream', 'btn-reach-downstream', 'focus-chip'];
+  const retiredControls = ['btn-present', 'btn-preset', 'btn-motion', 'btn-semantic-lens', 'btn-node-finder', 'route-journey-play'];
   check('archify_shell', model.layout.mode === 'index'
-    ? all.filter((element) => element.attrs.id === 'proof-index-theme').length === 1 && !all.some((element) => classList(element).includes('diagram-container'))
+    ? all.filter((element) => element.attrs.id === 'proof-index-theme').length === 1
+    && !all.some((element) => classList(element).includes('diagram-container') || nativeControls.includes(element.attrs.id))
     : nativeControls.every((id) => all.filter((element) => element.attrs.id === id).length === 1)
-    && all.some((element) => element.tag === 'script' && element.text?.includes('Archify.focus =') && element.text.includes('Archify.view =')),
+    && !all.some((element) => retiredControls.includes(element.attrs.id))
+    && ['png', 'svg'].every((format) => all.filter((element) => element.attrs['data-format'] === format).length === 1)
+    && all.some((element) => element.tag === 'script' && element.text?.includes('Archify.focus =')
+      && element.text.includes('Archify.view =') && element.text.includes('Archify.scientificFigure =')),
   'the bundled Archify viewer shell or runtime is missing');
 
   const nodeIds = model.nodeList.map((node) => node.id);
@@ -2085,6 +2453,24 @@ export function representationReceipt(model, scan) {
   check('section_obligation_ids', obligationsOk && byAttr('data-obligation-id').every((element) => obligationElementsSeen.has(element)), 'obligation elements do not match section obligation_ids, or appear outside sections');
   const templates = byAttr('data-record-template');
   const canonicalRenderer = new Renderer(model, null);
+  const sameMarkup = (element, expected) => !!element && scan.html.slice(element.start, element.closeEnd) === expected;
+  check('outgoing_labels_and_destinations', detailElements.every(element => {
+    const owners = canonicalRenderer.owners.get(element.attrs['data-proof-detail']) || [];
+    const outgoing = owners.filter(owner => owner.type === 'node').flatMap(owner => model.connectionList.filter(connection => connection.from === owner.node.id));
+    const blocks = element.children.filter(child => child.tag === 'details' && child.attrs.class === 'proof-disclosure');
+    const expected = outgoing.length ? `<details class="proof-disclosure"><summary>Used by (${outgoing.length})</summary><ul class="proof-plain-list">${outgoing.map(connection => canonicalRenderer.connectionLine(connection)).join('')}</ul></details>` : '';
+    return expected ? blocks.length === 1 && sameMarkup(blocks[0], expected) : blocks.length === 0;
+  }), 'outgoing relationship labels or destinations differ from the saved connections');
+  const results = all.filter(element => element.attrs.id === 'proof-results');
+  const requestedItems = new Set(model.summary.scope.target_refs.filter(ref => ref.collection === 'items').map(ref => ref.id));
+  const requested = model.nodeList.filter(node => requestedItems.has(node.item_ref?.id)).map(node => node.id);
+  const expectedResults = auditResults(model.nodeList, model.connectionList, requested, model.layout.mode !== 'index', node => canonicalRenderer.humanLabelHtml(node.item_ref));
+  check('results_labels_and_destinations', expectedResults ? results.length === 1 && sameMarkup(results[0], expectedResults) : results.length === 0,
+    'Results labels or destinations differ from the saved results');
+  if (model.layout.mode === 'index') {
+    const index = all.find(element => element.attrs.id === 'proof-major-index');
+    check('index_labels_and_destinations', sameMarkup(index, canonicalRenderer.indexHtml()), 'index labels or destinations differ from the saved results');
+  }
   const scientificLeaves = (value, path, sourceRef, fragment, slice) => {
     if (value === null || value === undefined || value === '') return [];
     if (Array.isArray(value)) return value.flatMap((entry, index) => scientificLeaves(entry, [...path,index], sourceRef, Array.isArray(fragment) ? fragment[index] : undefined));
@@ -2157,6 +2543,24 @@ export function representationReceipt(model, scan) {
   check('visible_report_state', reportState.length === 1 && scan.html.slice(reportState[0].start, reportState[0].closeEnd) === canonicalRenderer.readerReportState()
     && (expectedEvidence ? sourceEvidence.length === 1 && scan.html.slice(sourceEvidence[0].start, sourceEvidence[0].closeEnd) === expectedEvidence : sourceEvidence.length === 0),
     'the report state, limitations or source evidence differ from the saved snapshot');
+  const entry = all.find(element => element.attrs.id === 'proof-main');
+  const entryFindings = byAttr('data-proof-findings'), reviewLimitPanel = byAttr('data-reader-review-limits');
+  const mathNotes = byAttr('data-reader-math-notes'), cycleNotes = byAttr('data-proof-cycle-note');
+  const entryPanels = [[reportState, canonicalRenderer.readerReportState()], [entryFindings, canonicalRenderer.findingsHtml()],
+    [reviewLimitPanel, canonicalRenderer.reviewLimitsHtml()], [mathNotes, canonicalRenderer.mathDiagnosticsHtml()],
+    [cycleNotes, canonicalRenderer.cycleContextHtml()]];
+  const entryVisible = element => {
+    for (let parent = element; parent; parent = parent.parent) {
+      if (parent.tag === 'details' || parent.tag === 'template' || hasAttr(parent, 'hidden') || hasAttr(parent, 'inert')
+        || parent.attrs['aria-hidden'] === 'true' || /display\s*:\s*none/i.test(parent.attrs.style || '')) return false;
+    }
+    return !!element;
+  };
+  check('reader_entry_order', entryVisible(entry)
+    && entryPanels.every(([shown, expected]) => expected ? shown.length === 1 && sameMarkup(shown[0], expected) : !shown.length)
+    && entry.children.length === entryPanels.filter(([, expected]) => expected).length
+    && entryPanels.flatMap(([shown]) => shown).every((element, index) => element === entry.children[index]),
+    'working status, findings, examination limits or display qualifications were changed, reordered or hidden');
   const assessmentMatches = (element, assessment) => {
     const display = reviewDisplay(assessment);
     if (!element || !classList(element).includes(`s-${display.color}`) || element.attrs['data-review-status'] !== display.status) return false;
@@ -2194,7 +2598,8 @@ export function representationReceipt(model, scan) {
     const children = [...descendants(element)];
     const label = children.find((child) => child.tag === 'text' && classList(child).includes('proof-node-label'));
     const state = children.find((child) => classList(child).includes('proof-node-state'));
-    return node && classList(element).includes(`s-${displayState(node.assessment)}`) && label && textOf(scan, label) === node.label
+    return node && classList(element).includes(`s-${displayState(node.assessment)}`) && label && textOf(scan, label) === canonicalRenderer.svgNames.get(node.id)
+      && element.attrs['data-node-label'] === node.label && label.attrs['data-node-label'] === node.label
       && state && textOf(scan, state) === STATE_GLYPHS[displayState(node.assessment)];
   }) && edgeElements.every((element) => {
     if (model.hypotheses.has(element.attrs['data-edge-id'])) return classList(element).includes('proof-hypothesis')
@@ -2206,9 +2611,7 @@ export function representationReceipt(model, scan) {
   check('assessment_styles', all.some((element) => element.tag === 'style' && element.text?.includes(SCIENTIFIC_READER_CSS)),
     'the assessment display stylesheet was changed');
   const summaryElement = all.find((element) => element.attrs.id === 'proof-summary');
-  const expectedSummary = scanHtml(canonicalRenderer.summaryHtml()).root.children[0];
-  const summaryScan = scanHtml(canonicalRenderer.summaryHtml());
-  check('visible_scope', summaryElement && textOf(scan, summaryElement) === textOf(summaryScan, expectedSummary),
+  check('visible_scope', sameMarkup(summaryElement, canonicalRenderer.summaryHtml()),
     'the visible audit scope, exclusions or completion text differs from the saved summary');
 
   check('reader_administration_removed', !byAttr('data-proof-count').length
@@ -2234,7 +2637,10 @@ export function representationReceipt(model, scan) {
   try { searchOk = searchData.length === 1 && JSON.stringify(decodeReaderSearchData(JSON.parse(searchData[0].text))) === JSON.stringify(canonicalRenderer.searchEntries()); } catch { /* invalid data fails below */ }
   check('scientific_search_content', searchOk, 'search differs from the selected scientific evidence or its destinations');
   const searchInputs = all.filter((element) => element.tag === 'input' && element.attrs.id === 'proof-search');
-  check('search_input', searchInputs.length === 1, 'input#proof-search must appear exactly once');
+  const searchPanel = all.filter(element => element.attrs.id === 'proof-search-panel');
+  check('search_input', searchInputs.length === 1 && searchPanel.length === 1 && sameMarkup(searchPanel[0], scientificSearchPanel())
+    && entryVisible(searchPanel[0]) && searchPanel[0].parent === entry?.parent && searchPanel[0].index > entry?.index,
+    'one reachable scientific search input must follow the entry summary');
 
   const external = (value) => /^(?:https?:)?\/\//i.test(String(value).trim());
   const externalRequests = all.filter((element) => (hasAttr(element, 'src') && external(element.attrs.src)) || (element.tag === 'link' && hasAttr(element, 'href')) || (element.tag === 'iframe') || (element.tag === 'object') || (element.tag === 'embed') || (element.tag === 'use' && hasAttr(element, 'href') && external(element.attrs.href)));

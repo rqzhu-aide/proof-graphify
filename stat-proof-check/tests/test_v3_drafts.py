@@ -128,8 +128,11 @@ class DraftTests(TempCase):
         self.assertEqual(original, a)
         self.assertNotIn("suppliers", consumer["definition"])
         self.assertNotIn("assumptions", consumer["definition"])
+        statement = {"form": "transcription", "text": assumption["statement"]}
+        self.assertEqual(statement, setup["body"]["statement"])
         with fixture.open() as db:
             fixture.apply(db, [edit("create", "items", setup["record_id"], setup["body"])])
+            self.assertEqual(statement, db.head("items", setup["record_id"]).body["statement"])
             created = create_unit(db, consumer["definition"])
             audit = create_audit(db)
             packet = stage2.prepare(db, audit_id=audit["audit_id"])
@@ -174,6 +177,15 @@ class DraftTests(TempCase):
                 self.assertTrue(option["authoring_shape_ready"], option["issues"])
                 authored = create_unit(db, option["definition"])
                 self.assertEqual(authored["unit"]["item"], identity)
+                self.assertEqual({"form": "transcription", "text": option["definition"]["statement"]},
+                                 db.head("items", identity).body["statement"])
+                if option["origin"]["local_id"] == "two":
+                    # The generated input still identifies the original consumer request.
+                    supplier, = option["definition"]["suppliers"]
+                    self.assertEqual({"form": "verbatim", "text": a["items"][0]["statement"]},
+                                     supplier["needed_form"])
+                    self.assertEqual("req_unit_0fa2698f6b1999b736b179aaf422c92a",
+                                     authored["receipt"]["request_id"])
             self.assertEqual(len(db.heads("uses")), 1)
             self.assertEqual(len(db.heads("checks")), 0)
             self.assertEqual(len(db.heads("responses")), 0)
@@ -190,9 +202,14 @@ class DraftTests(TempCase):
         equation = item("eq12", "x = y.", owner="one")
         equation["kind"] = "equation"
         a["items"].append(equation)
+        a["connections"] = [{"from": "eq12", "to": "one", "reason": "Uses the local equation."}]
         result = consolidate_drafts([a])
         option = next(r for r in result["authoring"] if r["origin"]["local_id"] == "eq12")
         self.assertEqual(option["body"]["owner_id"], result["mapping"]["worker-a"]["one"]["id"])
+        owner = next(r for r in result["authoring"] if r["origin"]["local_id"] == "one")
+        connection, = owner["deferred_connections"]
+        self.assertEqual({"form": "verbatim", "text": equation["statement"]}, connection["body"]["needed_form"])
+        self.assertEqual("use_draft_70ba6f36af009a6b358eebf11d951531", connection["id"])
 
 
 if __name__ == "__main__":

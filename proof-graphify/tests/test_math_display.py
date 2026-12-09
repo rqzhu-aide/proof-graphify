@@ -554,21 +554,43 @@ class ConverterAdaptationTests(unittest.TestCase):
                 self.assertEqual(root.find(".//m:annotation", namespace).text, tex)
                 self.assertEqual(root.attrib["aria-label"], "LaTeX: " + tex)
 
-    def test_arg_adaptation_respects_command_names_and_escaping(self):
-        for tex in (r"\argmin", r"\argument", r"\\arg", r"\\arg\min"):
+    def test_named_operator_adaptation_respects_command_names_and_escaping(self):
+        for tex in (r"\argmin", r"\argument", r"\\arg", r"\\arg\min",
+                    r"\logitfoo", r"\expitfoo", r"\\logit", r"\\expit",
+                    r"\operatorname{logit}", r"\operatorname{expit}",
+                    "arg logit expit"):
             with self.subTest(tex=tex):
-                self.assertEqual(math_display._argument_operator(tex), tex)
-        self.assertEqual(math_display._argument_operator(r"\arg_z"), r"\operatorname{arg}_z")
+                self.assertEqual(math_display._named_operators(tex), tex)
+        for name in ("arg", "logit", "expit"):
+            self.assertEqual(math_display._named_operators("\\" + name + "_z"),
+                             r"\operatorname{" + name + "}_z")
+        self.assertEqual(math_display.render_text("arg logit expit"), "arg logit expit")
+
+    def test_logit_and_expit_render_without_changing_original_tex(self):
+        namespace = {"m": math_display.MATHML_NS}
+        for name in ("logit", "expit"):
+            tex = "\\" + name + r"(p)"
+            with self.subTest(tex=tex):
+                diagnostics = []
+                markup = math_display.render_text("$" + tex + "$", diagnostics=diagnostics)
+                self.assertEqual(diagnostics, [])
+                root = ET.fromstring(markup)
+                self.assertEqual([node.text for node in root.findall(".//m:mo", namespace)
+                                  if node.text == name], [name])
+                self.assertEqual(root.find(".//m:annotation", namespace).text, tex)
+                self.assertEqual(root.attrib["aria-label"], "LaTeX: " + tex)
 
     def test_arg_adaptation_does_not_hide_unsupported_commands(self):
-        diagnostics = []
-        literal = r"$\arg\privateMinimum_x f(x)$"
-        markup = math_display.render_text(literal, diagnostics=diagnostics)
-        self.assertIn('class="math-fallback"', markup)
-        self.assertIn(literal, markup)
-        self.assertEqual(len(diagnostics), 1)
-        self.assertEqual(diagnostics[0]["excerpt"], literal)
-        self.assertIn(r"\privateMinimum", diagnostics[0]["reason"])
+        for name in ("arg", "logit", "expit"):
+            with self.subTest(name=name):
+                diagnostics = []
+                literal = "$\\" + name + r"\privateMinimum_x f(x)$"
+                markup = math_display.render_text(literal, diagnostics=diagnostics)
+                self.assertIn('class="math-fallback"', markup)
+                self.assertIn(literal, markup)
+                self.assertEqual(len(diagnostics), 1)
+                self.assertEqual(diagnostics[0]["excerpt"], literal)
+                self.assertIn(r"\privateMinimum", diagnostics[0]["reason"])
 
     def test_sized_named_bars_convert_at_the_authored_size(self):
         namespace = {"m": math_display.MATHML_NS}
@@ -1047,8 +1069,9 @@ class RendererDiagnosticsTests(unittest.TestCase):
              "excerpt": r"$\cS_n$", "reason": "unsupported command remains literal: \\cS"}]
         receipt, html = self.render(prepared)
         self.assertIn("Math display notes", html)
-        self.assertIn("key-bound", html)
-        self.assertIn("statement", html)
+        self.assertIn(r"The display does not support the LaTeX command \cS.", html)
+        self.assertIn("<summary>Affected formulas and source text</summary>", html)
+        self.assertRegex(html, r"<summary>Technical diagnostics</summary>.*unsupported command remains literal")
 
     def test_malformed_math_diagnostics_are_rejected(self):
         prepared = deepcopy(self.prepared)

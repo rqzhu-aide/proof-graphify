@@ -54,9 +54,10 @@ Use the frozen derived display consistently: red **Severe**, orange **Moderate**
 yellow **Minor**, green **Checked**, and neutral gray for the specific limitation
 such as **Not assessed**, **Unable to assess**, **Severity not rated** or
 **Depends on unresolved result**. These colors describe current applicable issue
-severity or assessment status. Show the logical outcome, exact-target support and
-actual review level separately in text. Explain once per report that checks are
-LLM mathematical assessments.
+severity or assessment status. In the HTML report, keep the current finding or
+status and its material qualifications visible. Logical outcome, exact-target
+support and actual review level remain available in assessment details. Explain
+once per report that checks are LLM mathematical assessments.
 
 Use the highest applicable established current severity within the represented
 scope, counting each finding once. Resolved, superseded, stale and historical

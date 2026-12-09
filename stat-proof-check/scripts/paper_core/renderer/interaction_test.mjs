@@ -39,8 +39,115 @@ function disconnectedLayout() {
     mixed_components:graph.components.length, stable_layout:true};
 }
 
+function familySearchFixture(input, scenario) {
+  const projection = input.projection;
+  const main = projection.nodes.find(node => node.id === 'itm_t1');
+  const supplement = projection.nodes.find(node => node.id === 'itm_t2');
+  const grouped = projection.nodes.find(node => node.kind === 'proposition');
+  const incidental = projection.nodes[0];
+  const withSlashCompetition = scenario === 'family-slash-competition';
+  const parts = scenario === 'family-grouped' || withSlashCompetition ? [] : projection.nodes.slice(1,4);
+  const competingSlashNote = withSlashCompetition ? projection.nodes[1] : null;
+  const narrativeSlashNote = withSlashCompetition ? projection.nodes[2] : null;
+  const idCollision = projection.nodes[4];
+  const withSubtitles = scenario === 'family-subtitles';
+  const withBareSupplementTitle = scenario === 'family-bare-supplement-title';
+  const withPunctuatedTitle = ['family-middle-dot', 'family-slash-note', 'family-slash-competition'].includes(scenario);
+  const mainAlias = withSubtitles ? 'Supp. Theorem 11' : 'Supplement proof of Theorem 11';
+  const supplementAlias = withPunctuatedTitle || scenario === 'family-absent' ? null
+    : withSubtitles ? 'Theorem 111 (Supplement Appendix C.4)' : 'Theorem 111 (supplement; proof heading)';
+  const auditedTitles = {
+    'family-leading-subtitle': 'Supp. Theorem 1 · Lyapunov CLT',
+    'family-abbreviated-subtitle': 'Supp. Thm 1 (Lyapunov CLT)',
+    'family-parenthetical-section': 'Lyapunov CLT (Supplement A.2, Theorem 1)',
+    'family-trailing-section': 'Lyapunov central limit theorem (Billingsley 1995)',
+    'family-qualified-note': 'Theorem 1 (Supplement A.2, Theorem 1)',
+    'family-bare-supplement-title': 'Theorem 1',
+    'family-middle-dot': 'Supplement · Theorem 1',
+    'family-slash-note': 'Lyapunov Central Limit Theorem (Billingsley 1995 / Supp Theorem 1)',
+    'family-slash-competition': 'Lyapunov Central Limit Theorem (Billingsley 1995 / Supp A.2, Theorem 1)',
+    'family-absent': 'Lyapunov central limit theorem (Billingsley 1995)',
+  };
+  const trailingAlias = 'Theorem 1 (Lyapunov CLT) in Supp. A.2';
+  const partLabels = withSubtitles ? [
+    'Proposition 1(i): Closed-form overlap coefficient for Beta propensity score (Eq. (11))',
+    'Proposition 1(ii): Monotonicity of overlap coefficient in a and b',
+    'Proposition 1(iii): Bijection between (r, phi) and (a, b)',
+  ] : ['Proposition 1(i)', 'Proposition 1(ii)', 'Proposition 1(iii)'];
+  // These declarations and the earlier incidental hit reproduce the search
+  // cases from AOS2649 Proof Check slots 31, 36 and 38 on rendered cards.
+  const titles = [
+    [incidental, {
+      'family-middle-dot': 'Lemma 2 (via Supp Theorem 1)',
+      'family-slash-note': 'Lemma 2 (Billingsley 1995 / Supp Theorem 1)',
+      'family-slash-competition': 'Supplement A.2, Theorem 1',
+    }[scenario] ?? 'Algorithm 1: beta integration for ATT and ATO'],
+    [main, withBareSupplementTitle || ['family-leading-subtitle', 'family-abbreviated-subtitle', 'family-trailing-section', 'family-qualified-note'].includes(scenario)
+      ? 'Theorem 1: Covariate CLT' : 'Main Theorem 1 (7)'],
+    [supplement, auditedTitles[scenario] ?? (withSubtitles
+      ? 'Lyapunov Central Limit Theorem (Billingsley 1995; Supplement Theorem 1)'
+      : 'Lyapunov CLT (supplement Theorem 1)')],
+    [grouped, 'Proposition 1(i)–(iii)'],
+    ...parts.map((part, i) => [part, partLabels[i]]),
+    [idCollision, idCollision.item_ref.id],
+  ];
+  if (competingSlashNote) titles.push(
+    [competingSlashNote, 'Another central limit theorem (Other 1996 / Supp A.2, Theorem 1)'],
+    [narrativeSlashNote, 'Variance calculation (Billingsley 1995 / Supp A.2, Theorem 1)'],
+  );
+  assert.equal(new Set(titles.map(([node]) => node.detail_key)).size,titles.length,
+    'Each named fixture result must have its own saved destination.');
+  for (const [node,label] of titles) {
+    node.label = label;
+    const saved = projection.records.find(record => record.ref.collection === 'items' && record.ref.id === node.item_ref.id);
+    saved.body.label = label;
+    if (node === main) saved.body.aliases = [mainAlias];
+    if (node === supplement) {
+      saved.body.aliases = supplementAlias ? [supplementAlias] : [];
+      if (scenario === 'family-trailing-section') saved.body.aliases.push(trailingAlias);
+      if (scenario === 'family-qualified-note') saved.body.aliases.push('Theorem 1');
+      if (withBareSupplementTitle) saved.body.aliases.push('Supplement A.2, Theorem 1');
+      if (withSubtitles) saved.body.aliases.push('Supplement Theorem 1 (proof heading)', 'Supp. Thm. 1');
+      if (scenario === 'family-absent') saved.body.statement = {form:'text',
+        text:'The central limit theorem is cited in the discussion of Supplement Theorem 1.'};
+    }
+    if (node === grouped) saved.body.aliases = ['Supplementary Proposition 1(i)–(iii)'];
+    if (node === parts[0]) saved.body.aliases = ['Proposition 1(i) (supp.)'];
+    if (node === incidental) saved.body.statement = {form:'text',
+      text:'A discussion of Main Theorem 1, supplement Theorem 1, Proposition 1(i), Proposition 1(ii), and Proposition 10.'};
+  }
+  // Place the group ahead of every individual location to test ranking
+  // independently of the order of the saved entries.
+  const locations = projection.record_locations;
+  const groupIndex = locations.findIndex(({ref}) => ref.collection === grouped.item_ref.collection &&
+    ref.id === grouped.item_ref.id && ref.version === grouped.item_ref.version);
+  assert(groupIndex >= 0);
+  locations.unshift(...locations.splice(groupIndex,1));
+  if (auditedTitles[scenario]) {
+    const supplementIndex = locations.findIndex(({ref}) => ref.collection === supplement.item_ref.collection &&
+      ref.id === supplement.item_ref.id && ref.version === supplement.item_ref.version);
+    assert(supplementIndex >= 0);
+    locations.unshift(...locations.splice(supplementIndex,1));
+  }
+  return {main,supplement,grouped,incidental,parts,idCollision,mainAlias,supplementAlias,trailingAlias,
+    withPunctuatedTitle,competingSlashNote,narrativeSlashNote};
+}
+
 function runFixture(name, withWork = false, withReader = false, buildKind = null, sharedOwners = false, searchScenario = null) {
-  const input = withReader ? readerFixture() : JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8'));
+  const familySearch = searchScenario?.startsWith('family');
+  const fixtureName = familySearch ? 'dag_small.json' : name;
+  const input = withReader ? readerFixture() : JSON.parse(readFileSync(new URL(`./fixtures/${fixtureName}`, import.meta.url), 'utf8'));
+  if (familySearch && name === 'index_fallback.json') input.projection.layout.mode = 'index';
+  const family = familySearch && familySearchFixture(input, searchScenario);
+  if (withReader && !searchScenario) {
+    const projection = input.projection, strategy = projection.details[projection.nodes.find(node => node.kind === 'theorem').detail_key].reader.strategy_ref;
+    const record = projection.records.find(row => row.ref.id === strategy.id && row.ref.version === strategy.version);
+    const anchor = projection.records.find(row => row.ref.collection === 'anchors' && row.ref.id === record.body.passages[0]);
+    record.body.passages[0] = {role:'proof',anchor_id:anchor.ref.id,anchor_version:anchor.ref.version};
+    anchor.body.limitation = 'The faint proof line was transcribed from the saved page.';
+    const later = {ref:{...anchor.ref,version:anchor.ref.version + 1},body:{...anchor.body,excerpt:'Later passage revision.'}};
+    projection.records.push(later);
+  }
   let relocated;
   if (searchScenario === 'relocated') {
     input.projection.layout.mode = name === 'index_fallback.json' ? 'index' : 'dag';
@@ -105,24 +212,37 @@ function runFixture(name, withWork = false, withReader = false, buildKind = null
     assert.equal(JSON.parse(scan.elements.find(element => element.attrs.id === 'proof-reader-search').text).format,'source-pool-v1');
   const reportState = scan.elements.find(e => Object.hasOwn(e.attrs, 'data-reader-report-state'));
   const openingText = textOf(scan, reportState);
-  const completion = input.projection.summary.progress.process_complete ? 'Registered examinations complete.' : 'Registered examinations incomplete.';
-  assert(openingText.includes(completion), 'The opening state must identify registered examination completion.');
-  assert(openingText.startsWith(input.build.kind === 'release' ? 'Release report' : 'Working report'), 'The opening must retain the frozen report kind.');
-  assert.equal(openingText.includes('This working report does not establish completion of the promised audit scope.'), input.build.kind === 'working',
-    'A working report must state that promised audit coverage is not established.');
+  const progress = input.projection.summary.progress;
+  const completion = scan.elements.find(e => Object.hasOwn(e.attrs, 'data-reader-examination-progress'));
+  const completionText = textOf(scan, completion);
+  const required = progress.required_obligations, completed = progress.completed_current_obligations;
+  assert.equal(completionText, required === completed ? (required === 0 ? 'No examinations are registered.' :
+    required === 1 ? 'The one registered examination is complete.' : `All ${required} registered examinations are complete.`) :
+    `${completed} of ${required} registered examinations are complete.`, 'The opening must use the saved examination counts.');
+  assert(openingText.startsWith('Proof Check'), 'The opening identifies the reader.');
+  assert(openingText.includes(input.build.kind === 'release' ? 'Release report' : 'Working report'), 'The opening must retain the frozen report kind.');
+  const caveat = {full: 'Whole-paper coverage is unconfirmed.', focused: 'Completion of the requested focus is unconfirmed.',
+    triage: 'Triage records preliminary review.'}[input.projection.summary.scope.mode];
+  if (caveat) assert.equal(openingText.includes(caveat), input.build.kind === 'working',
+    'The opening must match the limitations of the requested scope.');
   const scripts = scan.elements.filter(e => e.tag === 'script' && e.attrs.type !== 'application/json');
   scripts.forEach((script, i) => new vm.Script(script.text, { filename: `generated-${i}.js` }));
   const native = scripts.find(s => s.text.includes('var Archify = {}'))?.text || '';
   if (native) {
-  for (const api of ['Archify.focus =', 'Archify.view =', 'Archify.exportMenu =', 'Archify.presentation ='])
+  for (const api of ['Archify.focus =', 'Archify.view =', 'Archify.scientificFigure =', 'Archify.routeProbe =', 'Archify.finder ='])
     assert(native.includes(api), `Native runtime missing ${api}`);
+  for (const owner of ['presentation', 'preset', 'semanticLens', 'exportMenu', 'motionGovernor'])
+    assert(!native.includes(`Archify.${owner}`), `The reader still initializes or calls ${owner}`);
   assert(!native.includes('Archify.readerLayout = (function'), 'Scientific output must omit the unused adaptive layout.');
   assert(!native.includes('Archify.outline = (function'), 'Scientific output must not build a competing outline.');
-  const filter = native.match(/if \((\/\(\^\|,\).*?\/)\.test\(sel\)\)/);
-  assert(filter, 'Native export style filter must remain available.');
-  const selectorFilter = vm.runInNewContext(filter[1]);
-  for (const selector of ['.proof-node-box', '.proof-node.s-red', '.proof-edge.s-amber', '.k-theorem', '.proof-arrowhead'])
-    assert(selectorFilter.test(selector), `Export would omit verdict/kind style ${selector}`);
+  const exportFormats = scan.elements
+    .filter(element => element.tag === 'button' && element.attrs['data-format'])
+    .map(element => element.attrs['data-format']);
+  assert.deepEqual(exportFormats, ['svg', 'png']);
+  assert(!scan.elements.some(element => element.attrs['data-action']?.endsWith('share-card')));
+  const publicSearch = scan.elements.find(element => element.attrs.id === 'proof-search-trigger');
+  assert.equal(publicSearch?.attrs['aria-controls'], 'proof-search');
+  assert(scan.elements.some(element => element.attrs.id === 'node-finder'), 'Retain the private path endpoint picker.');
   }
 
   const callbacks = new Map(), observers = [], moves = [];
@@ -138,6 +258,7 @@ function runFixture(name, withWork = false, withReader = false, buildKind = null
       for (const child of row.children || []) this.appendChild(new Element(child));
     }
     get id() { return this.attrs.id; }
+    get firstChild() { return this.children[0]; }
     get parentNode() { return this.parentElement; }
     get className() { return this.attrs.class || ''; }
     set className(value) { this.attrs.class = value; }
@@ -154,6 +275,7 @@ function runFixture(name, withWork = false, withReader = false, buildKind = null
     hasAttribute(key) { return Object.hasOwn(this.attrs, key); }
     setAttribute(key, value) { this.attrs[key] = String(value); }
     removeAttribute(key) { delete this.attrs[key]; }
+    remove() { if (this.parentElement) this.parentElement.children.splice(this.parentElement.children.indexOf(this), 1); this.parentElement = null; }
     appendChild(child) {
       if (child.parentElement) child.parentElement.children.splice(child.parentElement.children.indexOf(child), 1);
       this.children.push(child); child.parentElement = this; return child;
@@ -212,7 +334,7 @@ function runFixture(name, withWork = false, withReader = false, buildKind = null
     }
     querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
     addEventListener(type, callback, options) { this.listeners.push({ type, callback, capture: options === true }); }
-    scrollIntoView() { moves.push(this.id || this.tagName); }
+    scrollIntoView() { moves.push(this); }
     focus() { document.activeElement = this; }
     click() { dispatch(this, { type: 'click' }); }
   }
@@ -225,7 +347,7 @@ function runFixture(name, withWork = false, withReader = false, buildKind = null
   const row = el => ({ tag: el.tag, attrs: el.attrs, text: directText(el), children: el.children.map(row) });
   document = new Element(row(scan.root));
   document.documentElement = document.querySelector('html'); document.body = document.querySelector('body');
-  document.getElementById = id => document.querySelector('#' + id);
+  document.getElementById = id => document.querySelectorAll('[id]').find(element => element.id === id) || null;
   document.createElement = tag => new Element({ tag });
   document.createTextNode = text => new Element({ tag: '#text', text });
   const svg = document.querySelector('svg.proof-svg'), container = document.querySelector('.diagram-container');
@@ -237,8 +359,10 @@ function runFixture(name, withWork = false, withReader = false, buildKind = null
   };
   const notify = attribute => observers.forEach(o => { if (o.options.attributeFilter.includes(attribute)) schedule(o.callback); });
   function dispatch(target, event) {
-    event.target = target; event.preventDefault = () => {}; event.stopPropagation = () => { event.stopped = true; };
+    event.target = target; event.preventDefault = () => { event.defaultPrevented = true; }; event.stopPropagation = () => { event.stopped = true; };
     event.stopImmediatePropagation = () => { event.stopped = true; };
+    windowEvents.get(event.type)?.(event);
+    if (event.stopped) return;
     const path = []; for (let e = target; e; e = e.parentElement) path.push(e);
     for (const capture of [true, false]) for (const e of capture ? [...path].reverse() : path) {
       e.listeners.filter(l => l.type === event.type && l.capture === capture).forEach(l => l.callback(event));
@@ -246,7 +370,12 @@ function runFixture(name, withWork = false, withReader = false, buildKind = null
     }
   }
   let active = null, relation = null, reset = 0, centers = 0;
-  const location = {hash: ''};
+  const location = {hash: '', href:'file:///reader.html'};
+  const browserHistory = [];
+  const history = { pushState(state, title, href) {
+    browserHistory.push(location.hash);
+    location.hash = href.startsWith('#') ? href : '';
+  } };
   const focus = {
     active: () => active, relationship: () => relation,
     set(id,options) { if (active === id && options?.toggle !== false) return this.clear(); active = id; relation = null; chip.hidden = false; svg.setAttribute('data-focus-active', id); if (options?.updateUrl !== false) location.hash = '#focus='+id; notify('data-focus-active'); return true; },
@@ -257,7 +386,15 @@ function runFixture(name, withWork = false, withReader = false, buildKind = null
       svg.setAttribute('data-relationship-pin-active', id); notify('data-relationship-pin-active'); return true;
     },
   };
-  const Archify = { focus, view: { centerAt(x, y) { assert(Number.isFinite(x) && Number.isFinite(y)); centers++; }, reset() { reset++; } } };
+  const Archify = { focus, view: {
+    fitScale() { return Math.min(svg.clientWidth / svg.viewBox.baseVal.width, svg.clientHeight / svg.viewBox.baseVal.height); },
+    centerAt(x, y, options) {
+      assert(Number.isFinite(x) && Number.isFinite(y));
+      assert(options.minimumScale > 0 && !Object.hasOwn(options, 'scale'));
+      centers++;
+    },
+    reset() { reset++; },
+  } };
   if (svg) {
     const native = scripts.flatMap(script => [...script.text.matchAll(/svg\.addEventListener\('click', function \(event\) \{\s*if \(container\.getAttribute\('data-just-panned'\) === 'true'\) return;[\s\S]*?\n      \}\);/g)]).find(([source]) => source.includes('set(id,'))?.[0];
     assert(native,'Emitted native node handler is missing.');
@@ -270,14 +407,24 @@ function runFixture(name, withWork = false, withReader = false, buildKind = null
   const initialArticle = document.querySelector('[data-reader-article]');
   location.hash = '#'+initialArticle.id;
   let searchParses = 0;
-  const context = vm.createContext({ document, window: { Archify, addEventListener(type,callback) { windowEvents.set(type,callback); } }, location,
-    JSON:{parse(value) { searchParses++; return JSON.parse(value); }},
+  const context = vm.createContext({ document, window: { Archify, history, addEventListener(type,callback) { windowEvents.set(type,callback); } }, location, URLSearchParams,
+    JSON:{stringify:JSON.stringify,parse(value) { searchParses++; return JSON.parse(value); }},
     MutationObserver: class { constructor(callback) { this.callback = callback; } observe(target, options) { observers.push({ callback: this.callback, options }); } },
     requestAnimationFrame: schedule, setTimeout: schedule, clearTimeout: id => callbacks.delete(id) });
   const stateBeforeInteraction = document.querySelector('[data-reader-report-state]').textContent;
   const runtime = scripts.find(s => s.attrs.id === 'proof-runtime');
   let runtimeText = runtime.text;
-  if (searchScenario === 'exact' || searchScenario === 'declaration') {
+  if (family) {
+    // These older reports contain saved titles and aliases but no source hint.
+    const element = document.getElementById('proof-reader-search');
+    const payload = JSON.parse(element.textContent);
+    for (const entry of (Array.isArray(payload) ? payload : payload.entries)) delete entry.statementSource;
+    element.textContent = JSON.stringify(payload);
+  }
+  const mixedFixture = searchScenario === 'qualified-mixed';
+  const proofFixture = searchScenario === 'qualified-proof';
+  const qualifiedFixture = mixedFixture || proofFixture || ['qualified-plain', 'qualified-pooled'].includes(searchScenario);
+  if (searchScenario === 'exact' || searchScenario === 'declaration' || qualifiedFixture) {
     const [first,second] = input.projection.nodes;
     const detail = first.detail_key;
     const source = (key,label,text,aliases=[]) => ({key,label,text,aliases,detail,section:null,owner:first.label});
@@ -299,12 +446,64 @@ function runFixture(name, withWork = false, withReader = false, buildKind = null
       entries.push({...source('items:alias:2','Alias result','Exact direct alias body.', ['Theorem 3']),isDirectResult:true});
       entries.push({...source('items:alpha:2','Lemma α: Continuity','Greek identifier body.'),isDirectResult:true});
       entries.push({...source('items:math:2','Theorem $3$: Consistency','Literal mathematical identifier body.'),isDirectResult:true});
+      for (let i=0;i<45;i++) entries.push(source('subtitle:passage:'+i,'Incidental passage '+i,'Theorem 1 appears in this passage.'));
+      entries.push(source('subtitle:narrative','Theorem 1 and narrative evidence','Narrative evidence body.'));
+      for (const identifier of ['10','1.1','1.']) entries.push({...source('subtitle:boundary:'+identifier,
+        'Theorem '+identifier+' Title','Boundary body.'),isDirectResult:true});
+      entries.push({...source('itm_clt','Theorem 1 and use of normal approximations','Direct subtitle theorem body.'),isDirectResult:true});
+      entries.push({...source('subtitle:algorithm','Algorithm 1 computing the estimate','Direct subtitle algorithm body.'),isDirectResult:true});
+      for (const identifier of ['3(a)','3a','3.','3.1','30','3']) {
+        const label = `Proposition ${identifier}: Distinct result`;
+        entries.push({...source(`items:part_${identifier}:2`,label,label),isDirectResult:true});
+      }
+    }
+    if (qualifiedFixture) {
+      const [main, reprint, supplement, other, unqualified, appendix] = input.projection.nodes;
+      const result = (node, label, statementSource, aliases = []) => ({
+        key:node.detail_key, detail:node.detail_key, label, owner:label, aliases,
+        text:'The limiting distribution is identified under the moment conditions recorded in the paper.', section:null, isDirectResult:true, statementSource,
+      });
+      entries = [
+        result(main, 'Theorem 1: Limiting law', 'main', ['Supplement Theorem 1', 'Supplement proof of Theorem 11']),
+        result(reprint, 'Theorem 2: First formulation', 'supplement'),
+        result(supplement, 'Lemma 9', 'supplement'),
+        result(other, 'Theorem 2: Second formulation', 'supplement'),
+        result(appendix, 'Supplement Theorem 3: Alternate formulation', 'supplement'),
+        result(unqualified, 'Theorem 3: Limit of the estimate', null),
+        result(input.projection.nodes[6], 'Proposition 1 (i)–(iii)', 'main'),
+        result(input.projection.nodes[7], 'Theorem 8: Example', 'supplement'),
+        source('passage:incidental', 'Auxiliary passage', 'We suppose Theorem 5 applies.'),
+      ];
+      if (mixedFixture) entries = [
+        {...result(main, 'Main Theorem 1', null), mixedStatementNames:['Supplement Theorem 7'],
+          text:'Supplement page 6 also mentions Theorem 1.'},
+        result(reprint, 'Supplement Theorem 1', 'supplement'),
+        source('passage:mention', 'Earlier passage', 'Main Theorem 2 occurs on that page.'),
+        {...result(other, 'Theorem 2: Conditional law', null, ['Supplement §C Theorem 2']), mixedStatementNames:[]},
+      ];
+      if (proofFixture) {
+        const [first, second, reverse, mixed, other, conflicting, suppressed, aliased] = input.projection.nodes;
+        const supplementProof = {relatedProofSource:'supplement'};
+        entries = [
+          source('passage:mention', 'Earlier passage', 'Supplement page 4 mentions Theorem 1.'),
+          {...result(first, 'Theorem 1', 'main'), ...supplementProof, text:'Supplement page 5 proves Theorem 1.'},
+          {...result(second, 'Main Theorem 1', 'main'), ...supplementProof},
+          {...result(reverse, 'Lemma 9', 'supplement'), relatedProofSource:'main'},
+          {...result(mixed, 'Theorem 6', null), mixedStatementNames:['Main Theorem 6']},
+          {...result(other, 'Main Theorem 6', 'main'), ...supplementProof},
+          {...result(conflicting, 'Theorem 4', 'main', ['Supplement proof of Theorem 9']), ...supplementProof},
+          {...result(suppressed, 'Theorem 5', 'main'), ...supplementProof, text:'Supplement page 7 mentions Theorem 5.'},
+          result(aliased, 'Theorem 10', 'main', ['Supplement Theorem 5']),
+        ];
+      }
     }
     const targets = input.projection.nodes.map(node => ({key:node.detail_key,nodeId:node.id,
       articleId:document.querySelector(`[data-proof-detail="${node.detail_key}"]`).id}));
     const excerpt = searchScenario === 'exact' ? entries[1].text : entries[0].text;
-    const searchPayload = scanHtml(readerSearchData(entries,{excerptCandidates:[excerpt]})).elements.find(element => element.tag === 'script').text;
-    assert.equal(JSON.parse(searchPayload).format,'source-pool-v1');
+    const plainPayload = searchScenario === 'qualified-plain' || mixedFixture || proofFixture;
+    const searchPayload = plainPayload ? JSON.stringify(entries)
+      : scanHtml(readerSearchData(entries,{excerptCandidates:[excerpt]})).elements.find(element => element.tag === 'script').text;
+    if (!plainPayload) assert.equal(JSON.parse(searchPayload).format,'source-pool-v1');
     document.getElementById('proof-reader-search').textContent = searchPayload;
     runtimeText = readerRuntime({targets,graphAvailable:!!svg});
   }
@@ -315,7 +514,97 @@ function runFixture(name, withWork = false, withReader = false, buildKind = null
     const status = document.getElementById('proof-search-status');
     const query = value => { search.value = value; dispatch(search,{type:'input'}); flush(); return results.querySelectorAll('button'); };
     const labels = buttons => buttons.map(button => button.querySelector('strong').textContent);
-    if (searchScenario === 'exact') {
+    const pin = ref => `${ref.collection}:${ref.id}:${ref.version}`;
+    function expectSearchFocus(value, owner, record = null, clickLabel = null) {
+      for (const method of clickLabel ? ['click'] : ['click','Enter']) {
+        const buttons = query(value);
+        const button = clickLabel ? buttons.find(hit => labels([hit])[0] === clickLabel) : buttons[0];
+        assert(button, `${value} must return its saved hit.`);
+        const priorMoves = moves.length;
+        if (method === 'click') button.click();
+        else { search.focus(); dispatch(search,{type:'keydown',key:'Enter'}); }
+        flush();
+        const article = document.querySelector(`[data-proof-detail="${owner.detail_key}"]`);
+        const destination = article.querySelector(record ? `[data-record-ref="${record}"]` : '.proof-detail-heading');
+        assert(destination, `The destination for ${value} must exist.`);
+        const focused = document.activeElement;
+        const focusLabel = focused?.getAttribute('data-record-ref') || focused?.className;
+        assert(focused === destination, `${method} for ${value} focused "${focusLabel}", expected ${record || 'the heading'}.`);
+        assert(moves.length > priorMoves && moves.at(-1) === destination,
+          `${method} for ${value} must scroll to its focused element.`);
+        assert(document.querySelector('.is-target') === (record ? destination : null),
+          `${method} for ${value} must mark evidence destinations only.`);
+        if (svg) assert.equal(active,owner.id);
+      }
+    }
+    function expectExplicitChoice(value) {
+      const hits = query(value);
+      assert(hits.length > 0, value);
+      search.focus();
+      const before = location.hash;
+      dispatch(search,{type:'keydown',key:'Enter'}); flush();
+      assert.equal(location.hash,before,value);
+      assert.equal(document.activeElement,search,value);
+      dispatch(search,{type:'keydown',key:'ArrowDown'}); flush();
+      assert.equal(document.activeElement,results.querySelectorAll('button')[0],value);
+    }
+    if (mixedFixture) {
+      const [main, supplement, , uncertain] = input.projection.nodes;
+      expectSearchFocus('Supplement Theorem 7',main);
+      expectSearchFocus('Supplement Theorem 1',supplement);
+      expectSearchFocus('Supplement Section C Theorem 2',uncertain);
+      expectSearchFocus('Supplement §C Theorem 2',uncertain);
+      assert.equal(labels(query('Main Theorem 2'))[0], 'Theorem 2: Conditional law');
+      expectExplicitChoice('Main Theorem 2');
+      expectSearchFocus('Main Theorem 2',uncertain,null,'Theorem 2: Conditional law');
+      assert.equal(query('Main Section C Theorem 2').length, 0);
+      assert.equal(query('Supplement Theorem 2: Conditional law').length, 0);
+    } else if (proofFixture) {
+      const [first, second, reverse, , other, , , aliased] = input.projection.nodes;
+      const reason = button => button.querySelector('.proof-search-where').textContent;
+      for (const value of ['Supplement Theorem 1', 'Theorem 1 (supp)']) {
+        const hits = query(value);
+        assert.deepEqual(labels(hits), ['Theorem 1', 'Main Theorem 1', 'Earlier passage']);
+        assert.deepEqual(hits.slice(0,2).map(reason), ['Proof passage in supplement', 'Proof passage in supplement']);
+        assert.equal(status.textContent, 'A related result has a proof passage in the requested source.');
+        expectExplicitChoice(value);
+        expectSearchFocus(value, first, null, 'Theorem 1');
+        expectSearchFocus(value, second, null, 'Main Theorem 1');
+      }
+      assert.equal(reason(query('Main Lemma 9')[0]), 'Proof passage in main paper');
+      expectExplicitChoice('Main Lemma 9');
+      expectSearchFocus('Main Lemma 9', reverse, null, 'Lemma 9');
+      expectSearchFocus('Theorem 1', first);
+      assert.deepEqual(labels(query('Supplement Theorem 6')), ['Theorem 6', 'Main Theorem 6']);
+      assert.match(status.textContent, /The local result number is unconfirmed/);
+      expectSearchFocus('Supplement Theorem 6', other, null, 'Main Theorem 6');
+      const direct = query('Supplement Theorem 5');
+      assert.deepEqual(labels(direct), ['Theorem 10', 'Theorem 5']);
+      assert(direct.every(button => !reason(button).startsWith('Proof passage')));
+      expectSearchFocus('Supplement Theorem 5', aliased);
+      for (const value of ['Supplement Theorem 4', 'Supplement Theorem 1(ii)', 'Supplement Section C Theorem 1',
+        'Supplement Theorem 1: Another claim', 'Supplement Theorem 10']) {
+        assert(query(value).every(button => !reason(button).startsWith('Proof passage')), value);
+      }
+      const available = input.projection.nodes.map(node => ({id:node.id,label:node.label}));
+      assert.deepEqual(Array.from(Archify.scientificSearch.matchRoute('supplement theorem 1',available)), []);
+    } else if (qualifiedFixture) {
+      const [main, reprint, supplement, other] = input.projection.nodes;
+      expectSearchFocus('Main Theorem 1',main);
+      expectSearchFocus('Supplement proof of Theorem 11',main);
+      for (const value of ['Supplement Lemma 9','Suppl. Lemma 9','Lemma 9 · Supplement']) expectSearchFocus(value,supplement);
+      assert.deepEqual(labels(query('Supplement Theorem 2')),['Theorem 2: First formulation','Theorem 2: Second formulation']);
+      expectExplicitChoice('Supplement Theorem 2');
+      expectSearchFocus('Supplement Theorem 2',other,null,'Theorem 2: Second formulation');
+      expectSearchFocus('Supplement Theorem 2',reprint,null,'Theorem 2: First formulation');
+      expectExplicitChoice('Supplement Theorem 1');
+      expectSearchFocus('Theorem 3',input.projection.nodes[4]);
+      expectSearchFocus('Main Proposition 1(ii)',input.projection.nodes[6]);
+      expectSearchFocus('Proposition 1 (i)–(iii) Main',input.projection.nodes[6]);
+      expectSearchFocus('Theorem 8: Example Supplement',input.projection.nodes[7]);
+      assert.deepEqual(labels(query('Main Theorem 3')),[],'A bare declaration with unknown source cannot certify a main-paper heading.');
+      assert.deepEqual(labels(query('Supplement Theorem 5')),[],'“Suppose” is not a supplement marker.');
+    } else if (searchScenario === 'exact') {
       assert.equal(status.textContent,'Type to search the saved scientific content.');
       assert.equal(results.children.length,0);
       let buttons = query('  lEmMa   8  ');
@@ -338,6 +627,37 @@ function runFixture(name, withWork = false, withReader = false, buildKind = null
       assert.equal(query('not present anywhere').length,0); assert.equal(status.textContent,'No matches.');
       assert.equal(query(' \t ').length,0); assert.equal(status.textContent,'Type to search the saved scientific content.');
     } else if (searchScenario === 'declaration') {
+      let subtitleButtons = query('Theorem 1');
+      assert.equal(subtitleButtons.length,40);
+      assert.equal(labels(subtitleButtons)[0],'Theorem 1 and use of normal approximations',
+        'A direct result with a descriptive subtitle precedes incidental passages.');
+      assert.deepEqual(labels(query('Theorem1')),['Theorem 1 and use of normal approximations'],
+        'Narrative subtitles and literal identifiers 10, 1.1 and 1. stay outside the declaration bucket.');
+      subtitleButtons = query('Theorem 1'); subtitleButtons[0].click(); flush();
+      assert(document.activeElement.closest('[data-proof-detail="'+input.projection.nodes[0].detail_key+'"]'),
+        'The descriptive theorem opens its pinned detail.');
+      search.value='Theorem 1'; search.focus();
+      const activeBeforeComposition = active;
+      let compositionKeys = 0;
+      search.addEventListener('keydown', () => { compositionKeys++; });
+      dispatch(search,{type:'keydown',key:'Enter',isComposing:true,keyCode:229});
+      dispatch(search,{type:'compositionend'});
+      dispatch(search,{type:'keyup',key:'Enter',isComposing:false,keyCode:13});
+      dispatch(search,{type:'keydown',key:'Enter',isComposing:false,keyCode:229});
+      dispatch(search,{type:'keydown',key:'Escape',isComposing:true});
+      dispatch(search,{type:'keydown',key:'Escape',isComposing:false,keyCode:229});
+      flush();
+      assert.equal(compositionKeys,4,'Composition must still reach the focused search input.');
+      assert.equal(document.activeElement,search,'A composing Enter or Escape must preserve editing focus.');
+      assert.equal(active,activeBeforeComposition,'Composition must preserve the selected content.');
+      dispatch(search,{type:'keydown',key:'Enter',isComposing:false,keyCode:13}); flush();
+      assert(document.activeElement.closest('[data-proof-detail="'+input.projection.nodes[0].detail_key+'"]'),
+        'Enter opens the descriptive theorem detail.');
+      for (const identifier of ['10','1.1','1.'])
+        assert.equal(labels(query('Theorem'+identifier))[0],'Theorem '+identifier+' Title',
+          'Declaration identifiers retain their literal punctuation.');
+      assert.deepEqual(labels(query('Algorithm1')),['Algorithm 1 computing the estimate'],
+        'Descriptive subtitles work for another result kind.');
       let buttons = query('  tHeOrEm   3  ');
       assert.equal(buttons.length,40);
       assert.equal(status.textContent,'Showing the top 40 matching passages; further matches exist.');
@@ -364,26 +684,115 @@ function runFixture(name, withWork = false, withReader = false, buildKind = null
       assert.deepEqual(labels(query('Lemmaα')),['Lemma α: Continuity'],'Opaque Greek identifiers remain literal.');
       assert.deepEqual(labels(query('Theorem$3$')),['Theorem $3$: Consistency'],'Mathematical identifier punctuation is preserved.');
       assert(!labels(query('Theorem3')).includes('Theorem $3$: Consistency'),'Declaration lookup must not infer TeX equivalence.');
+      assert.deepEqual(labels(query('Proposition3')),['Proposition 3: Distinct result','Proposition 3(a): Distinct result'],
+        'A lettered part follows a literal declaration in the bare family lookup.');
+      for (const identifier of ['3(a)','3a','3.','3.1','30']) {
+        assert.deepEqual(labels(query(`Proposition${identifier}`)),[`Proposition ${identifier}: Distinct result`],
+          'A part query and each neighboring identifier retain their literal identity.');
+      }
       assert.deepEqual(labels(query('ordinary content')).slice(0,3),['Earlier passage 0','Earlier passage 1','Earlier passage 2'],
         'Passage-only search retains the original order.');
+    } else if (family) {
+      const {main,supplement,grouped,incidental,parts,idCollision,mainAlias,supplementAlias,trailingAlias,
+        withPunctuatedTitle,competingSlashNote,narrativeSlashNote} = family;
+      if (searchScenario === 'family-absent') {
+        expectExplicitChoice('Supplement Theorem 1');
+        assert.match(status.textContent,/No saved result matches this qualified name/);
+        expectSearchFocus('Supplement Theorem 1', supplement, pin(supplement.item_ref), supplement.label);
+        expectSearchFocus('Supplement Theorem 1', incidental, pin(incidental.item_ref), incidental.label);
+      } else if (competingSlashNote) {
+        assert.deepEqual(labels(query('Theorem 1')).slice(0,2),[main.label,incidental.label],
+          'The main and explicit supplementary declarations precede inferred names.');
+        for (const value of ['Supplement Theorem 1','Supp. Thm 1','Supp. A.2, Thm 1']) {
+          expectSearchFocus(value, incidental);
+          expectSearchFocus(value, supplement, null, supplement.label);
+          expectSearchFocus(value, competingSlashNote, null, competingSlashNote.label);
+        }
+        expectSearchFocus('Supp A.2, Theorem 1', narrativeSlashNote, pin(narrativeSlashNote.item_ref), narrativeSlashNote.label);
+      } else {
+        const hits = labels(query('Theorem 1'));
+        assert.deepEqual(hits.slice(0,2),[main.label,supplement.label],
+          'The main declaration must precede the supplement, and both must precede incidental mentions.');
+        assert.equal(hits.filter(hit => hit === supplement.label).length, 1,
+          'Several saved names for the same declaration must lead to one item.');
+        expectSearchFocus('Theorem 1', supplement, null, supplement.label);
+        expectSearchFocus('supplement theorem 1', supplement);
+        expectSearchFocus('supp thm. 1', supplement);
+        if (withPunctuatedTitle) {
+          expectSearchFocus('Supp. Thm 1', supplement);
+          expectSearchFocus('Supplement Theorem 1', incidental, pin(incidental.item_ref), incidental.label);
+          assert.deepEqual(labels(query('Supp. Thm 10')),[]);
+          assert.deepEqual(labels(query('Supp. Thm 1.1')),[]);
+        }
+      }
+      expectSearchFocus('Theorem 1', main);
+      expectSearchFocus('main theorem 1', main);
+      expectSearchFocus('Main Thm. 1', main);
+      if (withPunctuatedTitle) {
+        const source = input.projection.record_locations.find(({ref,detail_key}) =>
+          ref.collection === 'anchors' && detail_key === incidental.detail_key).ref;
+        expectSearchFocus(pin(source), incidental, pin(source));
+      }
+      if (searchScenario === 'family-qualified-note' || withPunctuatedTitle) {
+        assert(!labels(query('Main Thm. 1')).includes(supplement.label),
+          'A supplementary name must not enter the main namespace.');
+      }
+      expectSearchFocus(main.label, main);
+      if (supplement.label !== 'Theorem 1') expectSearchFocus(supplement.label, supplement);
+      if (searchScenario === 'family-parenthetical-section' || searchScenario === 'family-trailing-section') {
+        expectSearchFocus('Supp. A.2, Thm. 1', supplement);
+        expectSearchFocus('Theorem 1 (Supp Appendix A.2)', supplement);
+        assert(!labels(query('Supplement A.3, Theorem 1')).includes(supplement.label),
+          'A section-qualified query must preserve the saved locator.');
+        if (searchScenario === 'family-trailing-section') expectSearchFocus(trailingAlias, supplement);
+        assert.deepEqual(labels(query('Main A.2, Thm. 1')),[], 'A main query cannot infer a section from a supplement title.');
+      }
+      for (const value of [mainAlias, 'Theorem 11', 'Supplement Theorem 11', 'Theorem 11 (supp.)']) {
+        expectSearchFocus(value, main);
+      }
+      assert.deepEqual(labels(query('Theorem11')), [main.label], 'Theorem 11 must not gain a declaration match to 111.');
+      if (supplementAlias) {
+        for (const value of [supplementAlias, 'Theorem 111', 'Supplement: Theorem 111']) expectSearchFocus(value, supplement);
+      }
+      assert.deepEqual(labels(query('Main Theorem111')), [], 'A saved supplementary alias must retain its source.');
+      assert.deepEqual(labels(query('Theorem 111 (Supplement Appendix C.5)')), [], 'A source location must remain literal.');
+      expectSearchFocus(main.item_ref.id, main, pin(main.item_ref));
+      expectSearchFocus(pin(main.item_ref), main, pin(main.item_ref));
+      expectSearchFocus(pin(supplement.item_ref), supplement, pin(supplement.item_ref));
+      expectSearchFocus(idCollision.label, idCollision, pin(idCollision.item_ref));
+      expectSearchFocus('Proposition 10', incidental, pin(incidental.item_ref));
+      const names = [grouped,...parts].map(node => node.label).sort();
+      assert.deepEqual(labels(query('Proposition 1')).slice(0,names.length).sort(),names,
+        'A bare family name must list all saved sibling titles, including the grouped card.');
+      expectSearchFocus('Proposition 1', grouped, null, grouped.label);
+      expectSearchFocus(grouped.label, grouped);
+      for (const [index,suffix] of ['i','ii','iii'].entries()) {
+        const name = `Proposition 1(${suffix})`;
+        const individual = parts[index];
+        if (individual) {
+          assert.deepEqual(labels(query(name)).slice(0,2),[individual.label,grouped.label],
+            'The exact individual part must precede its saved group.');
+        }
+        expectSearchFocus(name, individual || grouped);
+      }
+      assert.deepEqual(labels(query('Proposition 1(iv)')),[],
+        'The grouped proposition cannot match a part outside its range.');
+      expectSearchFocus('Supp. Proposition 1(i)', parts[0] || grouped);
+      if (parts.length) expectSearchFocus('Main Proposition 1(ii)', parts[1]);
+      expectSearchFocus('Proposition 1(iii) (supplement)', grouped);
+      assert.deepEqual(labels(query('Proposition 1(iv) (supplement)')), []);
     } else {
-      const {major,earlier,old,pin,owned,source} = relocated;
+      const {major,earlier,old,owned,source} = relocated;
       const passages = query('pool-source-needle');
       assert(passages.length);
       assert(passages[0].textContent.includes('pool-source-needle α 🧪 </script> & literal source passage.'));
       query(pin(source))[0].click(); flush();
       assert.equal(document.querySelector('.is-target').getAttribute('data-record-ref'),pin(source));
-      for (const [value,owner,record] of [[major.label,major,null],[pin(major.item_ref),major,pin(major.item_ref)],[pin(old),earlier,pin(old)],...owned.map(ref => [pin(ref),major,pin(ref)])]) {
-        for (const method of ['click','Enter']) {
-          const buttons = query(value); assert(buttons.length, 'Exact current and historical queries must return a result.');
-          if (method === 'click') buttons[0].click(); else dispatch(search,{type:'keydown',key:'Enter'});
-          flush();
-          const article = document.querySelector(`[data-proof-detail="${owner.detail_key}"]`);
-          assert(article.contains(document.activeElement), `${method} for ${value} must open its pinned owner.`);
-          if (svg) assert.equal(active,owner.id);
-          if (record) assert.equal(document.querySelector('.is-target').getAttribute('data-record-ref'),record);
-        }
-      }
+      expectSearchFocus(major.label, major);
+      expectSearchFocus(major.item_ref.id, major, pin(major.item_ref));
+      expectSearchFocus(pin(major.item_ref), major, pin(major.item_ref));
+      expectSearchFocus(pin(old), earlier, pin(old));
+      for (const ref of owned) expectSearchFocus(pin(ref), major, pin(ref));
     }
     return {fixture:name,search_scenario:searchScenario,exact_search_and_navigation:true};
   }
@@ -391,6 +800,15 @@ function runFixture(name, withWork = false, withReader = false, buildKind = null
   assert(initialArticle.classList.contains('is-active'));
   assert(initialArticle.contains(document.activeElement),'Fresh links focus the requested scientific content.');
   assert(moves.length,'Fresh links must bring the content into view.');
+  {
+    const search = document.getElementById('proof-search'), trigger = document.getElementById('proof-search-trigger');
+    dispatch(document.body,{type:'keydown',key:'/'});
+    assert.equal(document.activeElement,search,'The public shortcut focuses scientific search in graph and index views.');
+    if (trigger) {
+      trigger.focus(); trigger.click();
+      assert.equal(document.activeElement,search,'The graph magnifier focuses the same search.');
+    }
+  }
   if (svg) {
     const hashHandler = native.match(/function syncFocusFromHash\(\) \{[\s\S]*?\n      \}/)?.[0];
     assert(hashHandler,'Native hash integration must be exercised.');
@@ -491,6 +909,9 @@ function runFixture(name, withWork = false, withReader = false, buildKind = null
       assert.equal(active,owner.id,'Selecting a shared article must focus the clicked graph owner.');
       assert(article.classList.contains('is-active'));
       assert.equal(link.getAttribute('aria-current'),'true');
+      assert.equal(new URLSearchParams(location.hash.slice(1)).get('node'), owner.id);
+      assert.equal(document.activeElement.closest('[data-proof-owner-node]').getAttribute('data-proof-owner-node'),owner.id,
+        'A shared detail must focus the chosen result heading.');
       assert.equal(document.querySelectorAll('.proof-results [aria-current="true"]').length,1);
       dispatch(article,{type:'keydown',key:'Escape'}); flush();
       assert.equal(document.activeElement,link,'Closing shared content must restore the clicked owner entry.');
@@ -504,6 +925,18 @@ function runFixture(name, withWork = false, withReader = false, buildKind = null
   assert(hit, 'Hidden/canonical record must be searchable.'); hit.click(); flush();
   assert(document.querySelector('.is-target'), 'Search must reach the actual canonical record section.');
   const reached = document.querySelector('.is-target');
+  const exactHash = location.hash;
+  assert.equal(new URLSearchParams(exactHash.slice(1)).get('record'), reached.getAttribute('data-record-ref'));
+  const olderHash = browserHistory.at(-1);
+  location.hash = olderHash; windowEvents.get('hashchange')(); flush();
+  location.hash = exactHash; windowEvents.get('hashchange')(); flush();
+  assert.equal(document.activeElement, reached, 'Browser history must restore the exact saved destination.');
+  const stale = new URLSearchParams(exactHash.slice(1));
+  stale.set('record','absent:old:1');
+  location.hash = '#' + stale; windowEvents.get('hashchange')(); flush();
+  assert.equal(document.querySelector('.is-target'),null,'An unavailable bookmark destination falls back to its owner.');
+  assert(reached.closest('[data-proof-detail]').contains(document.activeElement));
+  location.hash = exactHash; windowEvents.get('hashchange')(); flush();
   for (let ancestor = reached; ancestor; ancestor = ancestor.parentElement)
     if (ancestor.tagName === 'details') assert(ancestor.hasAttribute('open'), 'Every enclosing evidence disclosure must open before focus.');
   const fields = document.querySelectorAll('[data-reader-field]');
@@ -512,7 +945,7 @@ function runFixture(name, withWork = false, withReader = false, buildKind = null
   assert(disclosures.some(element => !element.hasAttribute('open')), 'Secondary evidence should initially be collapsed.');
   const priorOpen = disclosures.map(element => element.hasAttribute('open'));
   windowEvents.get('beforeprint')();
-  assert(disclosures.every(element => element.hasAttribute('open')), 'Print must include expanded evidence and reader contexts.');
+  assert.deepEqual(disclosures.map(element => element.hasAttribute('open')), priorOpen, 'Printing must not open closed evidence.');
   windowEvents.get('beforeprint')();
   windowEvents.get('afterprint')();
   assert.deepEqual(disclosures.map(element => element.hasAttribute('open')), priorOpen, 'Printing must restore every disclosure to its previous state.');
@@ -524,12 +957,33 @@ function runFixture(name, withWork = false, withReader = false, buildKind = null
   if (withReader) {
     const strategy = document.querySelector('[data-reader-field="proof_idea"]');
     assert(strategy && strategy.closest('[data-reader-overview]'),'Saved strategy must be static overview content.');
-    const sourceLink = strategy.closest('[data-reader-overview]').querySelector('.proof-jump[data-jump-record]');
-    sourceLink.click(); flush();
-    const destination = document.querySelector('.is-target');
-    assert.equal(destination.getAttribute('data-record-ref'),sourceLink.getAttribute('data-jump-record'));
-    for (let ancestor = destination; ancestor; ancestor = ancestor.parentElement)
-      if (ancestor.tagName === 'details') assert(ancestor.hasAttribute('open'),'Reader links must reveal canonical evidence.');
+    const owner = strategy.closest('[data-proof-owner-node]');
+    const cardArticle = owner.closest('[data-reader-article]');
+    const openingLink = document.querySelector('[data-jump-detail="' + cardArticle.getAttribute('data-reader-article') + '"]');
+    openingLink.click(); flush();
+    const cardHash = location.hash;
+    const movesOnCard = owner.querySelectorAll('button[data-proof-card-focus]');
+    assert.equal(movesOnCard.length, 2);
+    for (const button of movesOnCard) {
+      button.click(); flush();
+      assert(cardArticle.classList.contains('is-active'));
+      assert.equal(location.hash, cardHash, 'Moving within an item should retain its public address.');
+      assert(document.activeElement === document.getElementById(button.getAttribute('data-proof-card-focus')),
+        'In-card navigation must focus its named heading.');
+    }
+    const passage = strategy.closest('section').querySelector('[data-proof-passage]');
+    assert(passage,'The saved proof passage should open in its owning card.');
+    assert.equal(passage.querySelector('.proof-excerpt'),null,'Load source passage on demand.');
+    passage.setAttribute('open',''); dispatch(passage,{type:'toggle'}); flush();
+    const anchor = input.projection.records.find(row =>
+      [row.ref.collection,row.ref.id,row.ref.version].join(':') === passage.getAttribute('data-proof-passage'));
+    assert.equal(anchor.ref.version,1,'Use the explicitly saved revision even when the report contains a newer anchor.');
+    assert(passage.textContent.includes(anchor.body.limitation),'Display the saved extraction warning.');
+    assert.equal(passage.querySelector('.proof-excerpt').textContent,anchor.body.excerpt,'Use the pinned source record in the card.');
+    dispatch(passage.querySelector('summary'),{type:'keydown',key:'Escape'}); flush();
+    assert(!passage.hasAttribute('open'),'Escape first closes the visible excerpt.');
+    assert(cardArticle.classList.contains('is-active'));
+    assert.equal(location.hash,cardHash,'Closing an excerpt keeps the result selected and its address intact.');
     const label = document.querySelector('[data-reader-context="application:0:from"]');
     assert(label.querySelector('math'), 'A linked supplier label must retain its typeset formula.');
     const labelLink = label.closest('.proof-jump');
@@ -546,7 +1000,8 @@ function runFixture(name, withWork = false, withReader = false, buildKind = null
     const labelHit = document.getElementById('proof-search-results').querySelector('button');
     assert(labelHit, 'Search must keep the original plain-text mathematical label.');
     labelHit.click(); flush();
-    assert(document.querySelector('.is-target'), 'Label search must retain a navigable result.');
+    assert(document.activeElement.classList.contains('proof-detail-heading'), 'A result label must focus its scientific heading.');
+    assert.equal(document.querySelector('.is-target'),null);
     for (const role of ['application','blocking_scope']) {
       const supportLink = document.querySelector(`[data-reader-support-link="${role}"]`).querySelector('.proof-jump');
       supportLink.click(); flush();
@@ -569,8 +1024,19 @@ console.log(JSON.stringify([
   runFixture('long_math.json', false, false, 'release'),
   runFixture('dag_small.json', false, false, null, true),
   runFixture('dag_small.json', false, false, null, false, 'exact'),
+  runFixture('dag_small.json', false, false, null, false, 'qualified-plain'),
+  runFixture('dag_small.json', false, false, null, false, 'qualified-pooled'),
+  runFixture('dag_small.json', false, false, null, false, 'qualified-mixed'),
+  runFixture('dag_small.json', false, false, null, false, 'qualified-proof'),
   runFixture('dag_small.json', false, false, null, false, 'declaration'),
   runFixture('index_fallback.json', false, false, null, false, 'declaration'),
+  runFixture('dag_small.json', false, false, null, false, 'family'),
+  runFixture('index_fallback.json', false, false, null, false, 'family-subtitles'),
+    ...['leading-subtitle', 'abbreviated-subtitle', 'parenthetical-section', 'trailing-section', 'qualified-note',
+      'bare-supplement-title', 'middle-dot', 'slash-note', 'slash-competition', 'absent']
+    .map(scenario => runFixture('dag_small.json', false, false, null, false, 'family-' + scenario)),
+  runFixture('dag_small.json', false, false, null, false, 'family-grouped'),
+  runFixture('index_fallback.json', false, false, null, false, 'family-grouped'),
   runFixture('dag_small.json', false, true, null, false, 'relocated'),
   runFixture('index_fallback.json', false, true, null, false, 'relocated'),
 ]));

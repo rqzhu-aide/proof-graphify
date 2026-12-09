@@ -6,10 +6,93 @@ import vm from 'node:vm';
 import { adaptScientificReaderTemplate, archifyPage, resultsNavigation, mathDisplayNotes,
   readerRuntime, readerSearchData, decodeReaderSearchData, SCIENTIFIC_READER_CSS, sourceDisclosure, nearestProofRelationship } from './scientific_reader.mjs';
 import { layoutGraph, renderProjection, validateInput } from './render_projection.mjs';
-import { scanHtml } from './html_scan.mjs';
+import { scanHtml, textOf } from './html_scan.mjs';
 import { readerFixture } from './selftest.mjs';
+import { statementSearchHints, statementSourceLookup } from './statement_source.mjs';
 
 const pinnedKey = ref => `${ref.collection}:${ref.id}:${ref.version}`;
+
+test('mixed statement names require a single manuscript pair and an identifiable local declaration', () => {
+  const files = ['p/main.pdf', 'p/supp.pdf', 'q/main.pdf', 'q/supp.pdf'];
+  const scalar = statementSourceLookup(files);
+  assert.equal(scalar([files[0], files[0]]), 'main');
+  assert.equal(scalar(files.slice(0, 2)), null);
+  const hint = statementSearchHints(files);
+  const main = {path:files[0], label:'Theorem 1'};
+  const supplement = {path:files[1], label:'Appendix C, Theorem A restatement'};
+  assert.deepEqual(hint([main, supplement], 'theorem'), {
+    statementSource:null, mixedStatementNames:['Main Theorem 1', 'Supplement Appendix C Theorem A'],
+  });
+  for (const label of ['Theorem 7 statement and Lemma A', 'Theorem 7 statement, not reproduced here',
+      'Proof of Theorem 7', 'Theorem 7(i)–(iii)']) {
+    assert.deepEqual(hint([main, {...supplement, label}], 'theorem').mixedStatementNames, ['Main Theorem 1'], label);
+  }
+  assert.deepEqual(hint([main, {...supplement, path:files[3]}], 'theorem'), {statementSource:null});
+  assert.deepEqual(hint([main, supplement, {path:null}], 'theorem'), {statementSource:null});
+});
+
+test('owned proof hints require a whole numbered item and the other file of its own manuscript pair', () => {
+  const [main, supplement, otherMain, otherSupplement] = ['p/main.pdf', 'p/supp.pdf', 'q/main.pdf', 'q/supp.pdf'];
+  const hint = statementSearchHints([main, supplement, otherMain, otherSupplement]);
+  const fromMain = (itemLabel, ownedProofPaths = [supplement], kind = 'theorem') =>
+    hint([{path:main}], kind, {itemLabel, ownedProofPaths});
+  assert.deepEqual(fromMain('Main Theorem 2.1a'), {statementSource:'main', relatedProofSource:'supplement'});
+  assert.deepEqual(hint([{path:supplement}], 'lemma', {itemLabel:'Supplementary Lemma 2', ownedProofPaths:[main]}),
+    {statementSource:'supplement', relatedProofSource:'main'});
+  for (const label of ['Theorem 2(i)', 'Theorem 2: Consistency', 'Theorem 2 and Theorem 3', 'Supplement Theorem 2'])
+    assert.deepEqual(fromMain(label), {statementSource:'main'}, label);
+  for (const proofPaths of [[otherSupplement], [main], [null], []])
+    assert.deepEqual(fromMain('Theorem 2', proofPaths), {statementSource:'main'});
+  assert.deepEqual(fromMain('Theorem 2', [supplement], 'lemma'), {statementSource:'main'});
+  assert.deepEqual(hint([{path:main}, {path:null}], 'theorem', {itemLabel:'Theorem 2', ownedProofPaths:[supplement]}),
+    {statementSource:null});
+});
+
+test('Proof Check indexes an owned proof only through pinned records from the registered paper', () => {
+  const input = readerFixture(), projection = input.projection;
+  const theorem = projection.nodes.find(node => node.kind === 'theorem');
+  const item = projection.records.find(record => pinnedKey(record.ref) === pinnedKey(theorem.item_ref));
+  const add = (collection, id, version, body) => {
+    const ref = {collection, id, version};
+    projection.records.push({ref, body});
+    return ref;
+  };
+  const paperId = 'pap_fixture';
+  add('audits', projection.audit_id, 1, {paper_id:paperId});
+  add('sources', 'src_main', 3, {paper_id:paperId, path:'p/main.pdf'});
+  add('sources', 'src_supp', 2, {paper_id:paperId, path:'p/supp.pdf'});
+  add('sources', 'src_supp', 3, {paper_id:'pap_other', path:'q/supp.pdf'});
+  const proof = {source_id:'src_supp', source_version:2, locator:{label:'Proof of Theorem 2'}};
+  add('anchors', 'anc_proof', 1, {...proof, source_version:3});
+  const proofRef = add('anchors', 'anc_proof', 2, proof);
+  item.body.label = 'Theorem 2';
+  const passage = {role:'proof', anchor_id:proofRef.id};
+  item.body.passages = [{role:'statement', anchor_id:'anc_3'}, passage];
+  input.source_files = ['p/main.pdf', 'p/supp.pdf'];
+  const entries = () => {
+    const {html} = renderProjection(Buffer.from(JSON.stringify(input)));
+    return decodeReaderSearchData(JSON.parse(scanHtml(html).elements.find(element => element.attrs.id === 'proof-reader-search').text));
+  };
+  const proofRows = () => entries().filter(row => 'relatedProofSource' in row).map(row => [row.key, row.relatedProofSource]);
+  assert.deepEqual(proofRows(), [[pinnedKey(item.ref), 'supplement']]);
+  passage.role = 'evidence';
+  assert.deepEqual(proofRows(), []);
+  passage.role = 'proof';
+  passage.anchor_ref = proofRef;
+  assert.deepEqual(proofRows(), [[pinnedKey(item.ref), 'supplement']]);
+  for (const version of [1, 4, '2']) {
+    passage.anchor_ref = {...proofRef, version};
+    assert.deepEqual(proofRows(), []);
+  }
+  delete passage.anchor_ref;
+  delete proof.source_version;
+  assert.deepEqual(proofRows(), []);
+  proof.source_version = 3;
+  assert.deepEqual(proofRows(), []);
+  proof.source_version = 2;
+  input.source_files.pop();
+  assert.deepEqual(proofRows(), []);
+});
 
 test('source prerequisites sit beside the earliest consumer including hypothesis connections', () => {
   const edges = pairs => pairs.map(([from, to], i) => ({id:`edge_${i}`, from, to}));
@@ -67,14 +150,53 @@ function relocatedEvidenceFixture() {
   return {input,projection,major,earlier,own,other,owned,hidden,oldArgument};
 }
 
-test('dense proof relation picking uses visible strokes rather than overlapping hit rail order', () => {
-  const svg = {querySelector:()=>true, getScreenCTM:()=>({inverse:()=>({})}), createSVGPoint:()=>({matrixTransform(){return {x:this.x/2,y:this.y/2};}})};
-  const shape = d => ({getAttribute:()=>d});
-  const records = [{key:'first',shapes:[shape('M0 0 L100 0')]},{key:'second',shapes:[shape('M0 3 L100 3')]}];
-  assert.equal(nearestProofRelationship({detail:1,clientX:100,clientY:0.4},svg,records),'first');
-  assert.equal(nearestProofRelationship({detail:1,clientX:100,clientY:5.6},svg,records),'second');
-  assert.equal(nearestProofRelationship({detail:0},svg,records),null, 'Keyboard activation retains its selected relationship.');
-  assert.equal(nearestProofRelationship({detail:1}, {...svg,querySelector:()=>null},records),null, 'Other diagrams retain native picking.');
+function relationshipHits(paths) {
+  const identity = {a:1,b:0,c:0,d:1,e:0,f:0};
+  const overlay = {ownerDocument:{elementsFromPoint:() => rails}};
+  const rails = paths.map(([id, path, matrix = identity]) => ({
+    parentElement:{id,parentElement:overlay},
+    matches: selector => selector === '.relationship-hit-rail',
+    getAttribute: () => path,
+    getScreenCTM: () => matrix,
+  }));
+  const byId = Object.fromEntries(rails.map(rail => [rail.parentElement.id, rail]));
+  const click = (native, clientX, clientY, pointerType = 'mouse') => nearestProofRelationship({
+    detail:1, clientX, clientY, pointerType, currentTarget:overlay, target:byId[native],
+  }, byId[native].parentElement).id;
+  return {click, rails, byId};
+}
+
+test('the AOS2649 Graphify click opens the propensity-model connection under overlapping rails', () => {
+  // v3.5.0 round 1 slot 30. These are the hit rails and screen transform at
+  // the audited 1440-by-1000 viewport after scrolling the graph into view.
+  const matrix = {a:0.9880774962742176,b:0,c:0,d:0.9880774962742176,e:57,f:273.07030085693};
+  const {click, rails} = relationshipHits([
+    ['use-39949de0a7764728', 'M 756 77.5 L 809.6666666666666 77.5 Q 817.6666666666666 77.5 817.6666666666666 85.5 L 817.6666666666666 164.2 Q 817.6666666666666 172.2 825.6666666666666 172.2 L 861 172.2', matrix],
+    ['use-a47ad775dcf53f73', 'M 481 185.5 L 509 185.5 Q 517 185.5 517 177.5 L 517 130 Q 517 122 525 122 L 830.2 122 Q 838.2 122 838.2 130 L 838.2 156.6 Q 838.2 164.6 846.2 164.6 L 861 164.6', matrix],
+    ['use-5e21826cda8e3d11', 'M 206 284 L 228 284 Q 236 284 236 276 L 236 238 Q 236 230 244 230 L 819 230 Q 827 230 827 222 L 827 82.33333333333333 Q 827 74.33333333333333 835 74.33333333333333 L 861 74.33333333333333', matrix],
+  ]);
+  assert.equal(click('use-39949de0a7764728', 885.884521484375, 431.7548522949219), 'use-a47ad775dcf53f73');
+  rails.shift();
+  assert.equal(click('use-39949de0a7764728', 885, 431), 'use-a47ad775dcf53f73',
+    'The mouse click rounds its coordinates and omits the outermost rail from the hit stack.');
+});
+
+test('relationship picking measures transformed curves and preserves the native target for ties or missing hits', () => {
+  const matrix = {a:2,b:0,c:0,d:3,e:100,f:40};
+  const {click, rails, byId} = relationshipHits([
+    ['line', 'M 70 74 L 170 74'],
+    ['curve', 'M 0 0 Q 10 20 20 0', matrix],
+    ['tied', 'M 30 70.02 L 200 70.02'],
+  ]);
+  assert.equal(click('line', 120, 70), 'curve', 'A farther native target yields to the first closest rail in paint order.');
+  assert.equal(click('tied', 120, 70), 'tied', 'An indistinguishable stroke keeps the actual target.');
+  const tiedTarget = byId.tied.parentElement;
+  assert.equal(nearestProofRelationship({detail:0}, tiedTarget), tiedTarget, 'Keyboard activation bypasses coordinate picking.');
+  rails.shift();
+  assert.equal(click('line', 120, 70, 'touch'), 'line', 'Keep the browser target when touch adjustment misses its rail at the event coordinates.');
+  rails.pop();
+  rails[0].getScreenCTM = () => assert.fail('An isolated hit needs no geometry.');
+  assert.equal(click('curve', 120, 70), 'curve');
 });
 
 test('result links select the exact major card while historical and hidden records retain evidence destinations', () => {
@@ -224,6 +346,128 @@ test('native node activation remains below route capture and cannot toggle off a
   assert(!page.includes('id="proof-runtime"'),'The content adapter must be able to supply exactly one runtime.');
 });
 
+test('scientific camera shares the Readable and manual scale limits across viewport sizes', () => {
+  const template = readFileSync(new URL('./assets/archify/template.html', import.meta.url), 'utf8');
+  const adapted = adaptScientificReaderTemplate(template);
+  const start = adapted.indexOf('    Archify.view = (function () {');
+  const end = adapted.indexOf('\n    })();', start) + '\n    })();'.length;
+  const element = () => ({
+    handlers: new Map(),
+    addEventListener(type, handler) { this.handlers.set(type, handler); },
+    setAttribute() {}, removeAttribute() {}, toggleAttribute() {}, hasAttribute() { return false; },
+    style: { setProperty() {}, removeProperty() {} },
+    classList: { add() {}, remove() {}, toggle() {} },
+  });
+  const dimensions = { x: 0, y: 0, width: 9360, height: 3900 };
+  const svg = Object.assign(element(), { clientWidth: 390, clientHeight: 390,
+    viewBox: { baseVal: dimensions },
+    querySelectorAll: () => [12, 14].map(size => ({ getAttribute: () => size })),
+  });
+  const buttons = { out: element(), in: element(), reset: { ...element(), querySelector: () => null } };
+  const container = { ...element(), querySelector: selector => selector === 'svg' ? svg : buttons[selector.split('"')[1]] };
+  const window = element(), Archify = {};
+  const frames = new Map();
+  let frame = 0;
+  vm.runInNewContext(adapted.slice(start, end), {
+    Archify, document: { querySelector: () => container }, window,
+    getComputedStyle: () => ({ transform: 'none' }),
+    viewerText: key => key,
+    requestAnimationFrame(callback) { frames.set(++frame, callback); return frame; },
+    cancelAnimationFrame(id) { frames.delete(id); },
+    setTimeout() {},
+  });
+  function resize(width, height) {
+    Object.assign(svg, { clientWidth: width, clientHeight: height });
+    window.handlers.get('resize')();
+    for (const [id, callback] of frames) { frames.delete(id); callback(); }
+  }
+  const view = Archify.view;
+  const entryTransform = svg.style.transform;
+  function read(size = 12) {
+    const minimumScale = Math.ceil(12 / (size * view.fitScale()) * 4) / 4;
+    return view.centerAt(dimensions.width / 2, dimensions.height / 2, { minimumScale, instant: true });
+  }
+  assert.equal(view.fitScale() * 12, 0.5);
+  assert(read());
+  assert.equal(view.state().scale, 24);
+  const readableTransform = svg.style.transform;
+  assert(read());
+  assert.equal(svg.style.transform, readableTransform);
+  for (let step = 0; step < 100 && !buttons.in.disabled; step++) view.zoomIn();
+  assert.equal(view.state().scale, 48);
+  assert(buttons.in.disabled);
+  view.zoomOut();
+  assert.equal(view.state().scale, 47.75);
+  assert.equal(buttons.in.disabled, false);
+  view.zoomIn();
+  assert(buttons.in.disabled);
+  function drag(x, y) {
+    container.handlers.get('pointerdown')({ button: 0, target: { closest: () => null }, clientX: 0, clientY: 0 });
+    container.handlers.get('pointermove')({ clientX: x, clientY: y });
+    container.handlers.get('pointerup')({});
+  }
+  drag(-100000, -100000);
+  assert.equal(view.state().x, 390 * (1 - 48));
+  assert.equal(view.state().y, 390 * (1 - 48));
+  drag(100000, 100000);
+  assert.equal(view.state().x, 0);
+  assert.equal(view.state().y, 0);
+  view.reset();
+  assert.equal(svg.style.transform, entryTransform);
+  assert(buttons.out.disabled);
+  resize(1440, 750);
+  assert(read());
+  assert(view.state().scale * view.fitScale() * 12 >= 12);
+  view.reset();
+  resize(390, 390);
+  assert(read());
+  assert.equal(svg.style.transform, readableTransform);
+  view.reset();
+  resize(0, 0);
+  assert.equal(view.fitScale(), 0);
+  resize(390, 390);
+  Object.assign(dimensions, { width: 300, height: 150 });
+  assert(read());
+  assert.equal(view.state().scale, 1);
+  for (let step = 0; step < 8; step++) view.zoomIn();
+  assert.equal(view.state().scale, 3);
+  assert(buttons.in.disabled);
+  dimensions.width = 1e20;
+  assert(read());
+  assert.equal(view.state().scale, 256);
+  assert(Number.isFinite(view.state().x));
+  dimensions.width = 0;
+  assert.equal(view.fitScale(), 0);
+  assert.equal(read(), false);
+});
+
+test('native scientific shortcuts return during composition without intercepting the event', () => {
+  const template = readFileSync(new URL('./assets/archify/template.html', import.meta.url), 'utf8');
+  const adapted = adaptScientificReaderTemplate(template);
+  const inlineKeyListeners = /.addEventListener\('keydown', function \((event|e)\) \{\s*([^\n]+)/g;
+  const listeners = [...adapted.matchAll(inlineKeyListeners)];
+  assert(listeners.length > 0);
+  for (const [, event, firstStatement] of listeners) assert.equal(firstStatement, `if (isComposingKey(${event})) return;`);
+  assert.match(adapted, /function moveLensWithKeyboard\(event\) \{\s*if \(isComposingKey\(event\)\) return;/);
+  assert.match(adapted, /if \(event.type === 'keydown' && \(isComposingKey\(event\)/);
+
+  // Run the emitted Finder handler with search records available, so an
+  // accidental Enter shortcut would consume the key and select a result.
+  const guard = adapted.match(/function isComposingKey\(event\) \{[^}]+\}/)[0];
+  const input = { addEventListener(type, handler) { assert.equal(type, 'keydown'); this.keydown = handler; } };
+  const handler = adapted.match(/input\.addEventListener\('keydown', function \(event\) \{[\s\S]*?\n      \}\);/)[0];
+  let selected = 0;
+  vm.runInNewContext(guard + handler, {input, resultButtons: () => [], visibleItems: [{id:'result'}], select() { selected++; }});
+  for (const detail of [{isComposing:true, keyCode:13}, {isComposing:false, keyCode:229}]) {
+    input.keydown({key:'Enter', ...detail, preventDefault() { assert.fail('Composition must retain default editing.'); }});
+    assert.equal(selected, 0);
+  }
+  let prevented = 0;
+  input.keydown({key:'Enter', keyCode:13, isComposing:false, preventDefault() { prevented++; }});
+  assert.equal(prevented, 1);
+  assert.equal(selected, 1);
+});
+
 test('replacing the native rail preserves complete upstream font, responsive, print and toolbar CSS', () => {
   const template = readFileSync(new URL('./assets/archify/template.html', import.meta.url),'utf8');
   const adapted = adaptScientificReaderTemplate(template);
@@ -263,8 +507,8 @@ test('graphless pages clear graph presentation URL modes while retaining the the
   const root = {setAttribute:(key,value)=>attributes.set(key,value),removeAttribute:key=>attributes.delete(key)};
   const context = vm.createContext({document:{documentElement:root},window:{location:{search:'?present=1&embed=1&theme=light'}},URLSearchParams});
   vm.runInContext(scripts.find(script=>script.text.includes('window.location.search')).text,context);
-  assert.equal(attributes.get('data-present'),'true');
-  assert.equal(attributes.get('data-embed'),'true');
+  assert(!attributes.has('data-present'));
+  assert(!attributes.has('data-embed'));
   vm.runInContext(scripts.find(script=>script.text.includes("setAttribute('data-js'")).text,context);
   assert(!attributes.has('data-present'));
   assert(!attributes.has('data-embed'));
@@ -364,11 +608,17 @@ test('located diagnostics survive validation and rendering without entering scie
   const model = validateInput(input);
   assert.deepEqual(model.mathDiagnostics,input.display.math_diagnostics);
   const rendered = renderProjection(Buffer.from(JSON.stringify(input)));
-  assert(rendered.html.includes('One formula remains labeled TeX.'));
+  assert(rendered.html.includes('The display could not typeset this saved LaTeX.'));
+  assert(rendered.html.includes('Affected formulas and source text'));
   assert(rendered.html.includes('displayed notes are truncated'));
   assert.equal(JSON.stringify(input.projection.records),records);
-  const notes = scanHtml(rendered.html).elements.find(element=>Object.hasOwn(element.attrs,'data-reader-math-notes'));
-  assert(!rendered.html.slice(notes.openEnd,notes.closeStart).includes(record.ref.id));
+  const parsed = scanHtml(rendered.html);
+  const notes = parsed.elements.find(element=>Object.hasOwn(element.attrs,'data-reader-math-notes'));
+  const raw = notes.children.find(element=>element.tag === 'details' && element.children[0]
+    && textOf(parsed,element.children[0]) === 'Technical diagnostics');
+  assert(raw && !Object.hasOwn(raw.attrs,'open'));
+  assert(rendered.html.slice(raw.openEnd,raw.closeStart).includes('Unknown mathematical command'));
+  assert(!rendered.html.slice(notes.openEnd,raw.start).includes('Unknown mathematical command'));
 });
 
 test('print styles keep source and qualification labels visible while long formulas remain bounded', () => {
@@ -377,7 +627,8 @@ test('print styles keep source and qualification labels visible while long formu
   const printRules = [...SCIENTIFIC_READER_CSS.slice(SCIENTIFIC_READER_CSS.indexOf('@media print')).matchAll(/([^{}]+)\{([^{}]+)\}/g)];
   const indexSummary = printRules.find(([,selectors]) => selectors.split(',').some(selector => selector.trim() === '.proof-index summary'));
   assert(indexSummary && /display\s*:\s*list-item\s*!important/.test(indexSummary[2]), 'Print must keep source and qualification labels visible.');
-  assert(SCIENTIFIC_READER_CSS.includes('[data-reader-article]{display:block!important}'));
+  assert(!SCIENTIFIC_READER_CSS.includes('[data-reader-article]{display:block!important}'));
+  assert(SCIENTIFIC_READER_CSS.includes('html.proof-printing #proof-print-report{display:block'));
   assert(!SCIENTIFIC_READER_CSS.includes('[data-proof-detail]:not(.is-active)'));
 });
 

@@ -1,6 +1,5 @@
-// Executes the adapted serializer with minimal DOM/CSSOM stubs. The evaluator
-// covers custom-property cascade for root/descendant selectors and light media,
-// not browser layout, rasterization, or general CSS conformance.
+// Test the actual emitted palette probe with a lightweight CSS cascade.
+// Browser acceptance checks SVG styling, marker references and PNG decoding.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -9,15 +8,13 @@ import { adaptScientificReaderTemplate, SCIENTIFIC_READER_CSS } from './scientif
 import { scanHtml } from './html_scan.mjs';
 
 const adapted = adaptScientificReaderTemplate(readFileSync(new URL('./assets/archify/template.html', import.meta.url), 'utf8'));
-const start = adapted.indexOf('function serializeSvg(scale, opts) {');
-const end = adapted.indexOf('\n      function download(', start);
-assert(start >= 0 && end > start, 'The emitted export serializer must be located.');
-const serializer = adapted.slice(start, end);
-const tokens = ['--state-red', '--state-orange', '--state-yellow'];
-const expected = { dark: ['#f87171', '#fb923c', '#fde047'], light: ['#b91c1c', '#9a3412', '#854d0e'] };
+const start = adapted.indexOf('function setTheme(clone, rules) {');
+const end = adapted.indexOf('\n  function figureText(', start);
+assert(start >= 0 && end > start, 'Locate the figure palette probe in the emitted browser code.');
+const setTheme = adapted.slice(start, end).trim();
+const tokens = ['--state-red', '--state-orange', '--state-yellow', '--kind-theorem'];
+const expected = { dark: ['#f87171', '#fb923c', '#fde047', '#e879f9'], light: ['#b91c1c', '#9a3412', '#854d0e', '#a21caf'] };
 
-// Keep actual custom-property declarations and selectors from the stylesheets.
-// Only the serializer's light media branch is relevant in the exported SVG.
 function rules(css, media = '') {
   const output = [];
   css = css.replace(/\/\*[\s\S]*?\*\//g, '');
@@ -98,64 +95,32 @@ function cascade(node, stylesheet, preference) {
   return values;
 }
 
-function exported(viewerTheme, opts, code = serializer) {
-  const root = element('html', { 'data-theme': viewerTheme, 'data-preset': 'classic' });
+function palette(parentTheme, figureTheme) {
+  const root = element('html', { 'data-theme': parentTheme, 'data-preset': 'classic' });
   const body = element('body', {}, root);
-  const svg = element('svg', { class: 'proof-svg proof-audit' }, body);
-  svg.viewBox = { baseVal: { x: 0, y: 0, width: 200, height: 100 } };
-  let clone;
-  svg.cloneNode = () => (clone = element('svg', svg.attrs));
-  body.appendChild = probe => { probe.parent = body; };
-  body.removeChild = probe => { probe.parent = null; };
-  const document = {
-    documentElement: root, body,
-    styleSheets: [{ cssRules: sourceRules.filter(rule => !rule.media) }],
-    querySelector: selector => { assert.equal(selector, '.diagram-container svg'); return svg; },
-    createElement: tag => element(tag),
-    createElementNS: (_, tag) => element(tag),
-    getElementById: id => { assert.equal(id, 'archify-fonts'); return { textContent: '' }; },
-  };
-  const context = vm.createContext({ document, cleanExportClone: () => true,
-    getComputedStyle: node => ({ getPropertyValue: name => cascade(node, sourceRules, viewerTheme)[name] || '' }),
-    XMLSerializer: class { serializeToString() { return '<svg/>'; } },
+  const live = element('svg', { class: 'proof-svg proof-audit' }, body);
+  const clone = element('svg', { class: 'proof-svg proof-audit proof-static-figure', 'data-theme': figureTheme });
+  const picked = new Map();
+  clone.style.setProperty = (name, value) => picked.set(name, value);
+  let appended, removed;
+  body.append = probe => { appended = probe; probe.parent = body; };
+  const context = vm.createContext({ live, document: { body },
+    svgElement: (tag, attrs) => {
+      const probe = element(tag, attrs);
+      probe.remove = () => { removed = probe; probe.parent = null; };
+      return probe;
+    },
+    getComputedStyle: node => ({ getPropertyValue: name => cascade(node, sourceRules, parentTheme)[name] || '' }),
   });
-  const result = vm.runInContext(`(${code})`, context)(2, opts);
-  assert.equal(result.width, 400);
-  assert.equal(result.height, 200);
-  assert(result.svgString.startsWith('<?xml'));
-  const style = clone.children.find(child => child.tag === 'style');
-  assert(style, 'The actual serializer must insert its export stylesheet.');
-  return { clone, stylesheet: rules(style.textContent) };
+  vm.runInContext('(' + setTheme + ')', context)(clone, tokens.join(' '));
+  assert.equal(appended, removed, 'The figure palette probe must leave the live page intact.');
+  return tokens.map(token => picked.get(token));
 }
-
-for (const viewerTheme of ['dark', 'light']) {
-  for (const preference of ['dark', 'light']) test(`auto SVG from ${viewerTheme} viewer uses ${preference} semantic colors`, () => {
-    const { clone, stylesheet } = exported(viewerTheme, { theme: 'auto' });
-    assert.equal(clone.getAttribute('data-theme'), null);
-    const actual = cascade(clone, stylesheet, preference);
-    assert.deepEqual(tokens.map(token => actual[token]), expected[preference]);
-  });
-  test(`default raster SVG locks the ${viewerTheme} viewer theme`, () => {
-    const { clone, stylesheet } = exported(viewerTheme, { figure: true });
-    assert.equal(clone.getAttribute('data-theme'), viewerTheme);
-    const opposite = viewerTheme === 'dark' ? 'light' : 'dark';
-    const actual = cascade(clone, stylesheet, opposite);
-    assert.deepEqual(tokens.map(token => actual[token]), expected[viewerTheme]);
-  });
-  const requested = viewerTheme === 'dark' ? 'light' : 'dark';
-  test(`explicit ${requested} SVG overrides the ${viewerTheme} viewer theme`, () => {
-    const { clone, stylesheet } = exported(viewerTheme, { theme: requested });
-    assert.equal(clone.getAttribute('data-theme'), requested);
-    const actual = cascade(clone, stylesheet, viewerTheme);
-    assert.deepEqual(tokens.map(token => actual[token]), expected[requested]);
+for (const theme of ['dark', 'light']) {
+  test('Full figure retains Proof Check severity and kinds under the ' + theme + ' viewer theme', () => {
+    assert.deepEqual(palette(theme, theme), expected[theme]);
   });
 }
-
-test('old export selector demonstrably loses the audit orange/yellow cascade', () => {
-  const old = serializer.replaceAll(':root, svg.proof-svg { ', ':root, svg { ');
-  assert.notEqual(old, serializer);
-  const { clone, stylesheet } = exported('light', { theme: 'auto' }, old);
-  const actual = cascade(clone, stylesheet, 'dark');
-  assert.deepEqual(tokens.slice(1).map(token => actual[token]), expected.light.slice(1), 'svg.proof-audit outranks the old export selector.');
-  assert.notDeepEqual(tokens.map(token => actual[token]), expected.dark, 'The regression must be observable as incorrect colors.');
+test('The print figure keeps a light scientific palette in a dark reader', () => {
+  assert.deepEqual(palette('dark', 'light'), expected.light);
 });

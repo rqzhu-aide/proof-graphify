@@ -147,18 +147,21 @@ def _display_metadata(projection: dict) -> dict:
 
 def render_input(db: Database, projection: dict, *, release: bool, source_identity: str) -> dict:
     paper = paper_record(db)
+    revision = projection["snapshot_revision"]
     return {
         "render_input_version": 1,
         "title": paper.body["title"],
         "build": {
             "core_version": CORE_VERSION,
-            "revision": projection["snapshot_revision"],
+            "revision": revision,
             "audit_id": projection["audit_id"],
             "built_at": now_iso(),
             "source_identity": source_identity,
             "kind": "release" if release else "working",
         },
         "projection": projection,
+        "source_files": [source.body["path"] for source in db.records_at(revision, "sources")
+                         if source.body["paper_id"] == paper.id],
         "display": _display_metadata(projection),
     }
 
@@ -489,6 +492,48 @@ def _saved_limitations(projection):
     return expected
 
 
+def _requested_scope_text(mode):
+    return {"full": "Full paper requested.", "focused": "Focused audit requested.",
+            "triage": "Triage requested."}.get(mode)
+
+
+def _registered_examination_text(progress):
+    required = progress.get("required_obligations")
+    completed = progress.get("completed_current_obligations")
+    if type(required) is not int or type(completed) is not int or not 0 <= completed <= required:
+        return "Registered examination counts are unavailable."
+    if required == 0:
+        return "No examinations are registered."
+    if completed < required:
+        return f"{completed} of {required} registered examinations are complete."
+    if required == 1:
+        return "The one registered examination is complete."
+    return f"All {required} registered examinations are complete."
+
+
+def _coverage_caveat(kind, mode):
+    if kind != "working":
+        return None
+    return {"full": "Whole-paper coverage is unconfirmed.",
+            "focused": "Completion of the requested focus is unconfirmed.",
+            "triage": "Triage records preliminary review."}.get(mode)
+
+
+def _local_qualification(assessment, exact_state=None, *, application=False):
+    if assessment.get("local_label") != "supported":
+        return None
+    lead = "Local work was recorded as supported. "
+    if exact_state in ("draft", "missing"):
+        return lead + "A registered exact target is unavailable."
+    material = "this application" if application else "the exact target"
+    availability = assessment.get("availability")
+    if availability == "conditional":
+        return lead + f"Support for {material} depends on the stated conditions."
+    if availability == "unavailable":
+        return lead + f"Support for {material} is unavailable."
+    return None
+
+
 def _visible_failures(scan, projection, *, build=None):
     """Check actual visible classes/text as well as identity metadata."""
     failures = []
@@ -556,9 +601,11 @@ def _visible_failures(scan, projection, *, build=None):
         reader = detail.get("reader")
         if not reader or key not in by_detail:
             continue
-        expected = [(f"target:{i}", row["assessment"]) for i, row in enumerate(reader["targets"])] + \
-                   [(f"application:{i}", row["assessment"]) for i, row in enumerate(reader["applications"])]
-        for context, assessment in expected:
+        expected = [(f"{kind}:{index}", row) for kind, rows in
+                    (("target", reader["targets"]), ("application", reader["applications"]))
+                    for index, row in enumerate(rows)]
+        for context, row in expected:
+            assessment = row["assessment"]
             occurrences = [element for element in descendants(by_detail[key])
                            if element["attrs"].get("data-reader-detail") == key
                            and element["attrs"].get("data-reader-assessment") == context]
@@ -568,6 +615,17 @@ def _visible_failures(scan, projection, *, build=None):
                     or (assessment.get("local_label") and text(field(block, "proof-local-outcome")) !=
                         "Recorded local work: " + assessment["local_label"]):
                 failures.append(f"reader assessment differs from its target or application: {key}/{context}")
+            app = context.startswith("application:")
+            owner = block
+            if app:
+                while owner is not None and owner["attrs"].get("data-reader-application") != context.split(":")[1]:
+                    owner = owner["parent"]
+            if owner is not None:
+                shown = [child for child in owner["children"] if "data-proof-local-qualification" in child["attrs"]]
+                qualification = _local_qualification(assessment, row.get("exact_state"), application=app)
+                if [text(child) for child in shown] != ([qualification] if qualification else []) \
+                        or any(not visible(child, allow_disclosure=True) for child in shown):
+                    failures.append(f"local work lost its support qualification: {key}/{context}")
     nodes = {entry["id"]: entry for entry in projection["nodes"]}
     connections = {entry["id"]: entry for entry in projection["connections"]}
     hypotheses = {entry["id"]: entry for entry in projection.get("hypothesis_connections", [])}
@@ -591,14 +649,27 @@ def _visible_failures(scan, projection, *, build=None):
                 failures.append(f"summary issue card {identity} is missing, duplicated or hidden")
         if "data-issue-ref" in attrs:
             saved = projection.get("finding_displays", {}).get(attrs["data-issue-ref"], {})
-            expected = {"review_display": saved} if saved else {}
-            status, color = display_status(expected), display_state(expected)
-            if attrs.get("data-review-status") != status or f"s-{color}" not in classes(element) \
-                    or text(field(element, "proof-state-badge")) != glyphs[color] + display_labels[status]:
+            if saved:
+                expected = {"review_display": saved}
+                status, color = display_status(expected), display_state(expected)
+                matching = (attrs.get("data-review-status") == status and f"s-{color}" in classes(element)
+                            and text(field(element, "proof-state-badge")) == glyphs[color] + display_labels[status])
+            else:
+                matching = "data-review-status" not in attrs and field(element, "proof-state-badge") is None
+            if not matching:
                 failures.append(f"issue card {attrs['data-issue-ref']} has altered severity or status")
         if "data-node-id" in attrs and (node := nodes.get(attrs["data-node-id"])):
             state = display_state(node["assessment"])
-            if f"s-{state}" not in classes(element) or text(field(element, "proof-node-label")) != node["label"] \
+            label_element = field(element, "proof-node-label")
+            shown_label = text(label_element)
+            prefix, separator, _ = node["label"].partition(": ")
+            faithful_label = shown_label == node["label"] or (
+                node["kind"] == "external_result" and separator and prefix.strip() and shown_label == prefix.strip())
+            # The required JS receipt checks formula success and unique abbreviation.
+            # This independent scan retains canonical identity and a faithful prefix.
+            if f"s-{state}" not in classes(element) or not faithful_label \
+                    or attrs.get("data-node-label") != node["label"] \
+                    or not label_element or label_element["attrs"].get("data-node-label") != node["label"] \
                     or text(field(element, "proof-node-state")) != glyphs[state]:
                 failures.append(f"visible node {node['id']} has altered color, label or glyph")
         if "data-edge-id" in attrs and (edge := connections.get(attrs["data-edge-id"])):
@@ -701,16 +772,39 @@ def _visible_failures(scan, projection, *, build=None):
         key = (ref["collection"], ref["id"])
         if key not in records or records[key]["ref"]["version"] < ref["version"]:
             records[key] = row
-    expected_labels = [records.get((r["collection"], r["id"]), {}).get("body", {}).get("label")
-                       or r["collection"].replace("_", " ").removesuffix("s") for r in scope["target_refs"]]
+    pinned = {(r["ref"]["collection"], r["ref"]["id"], r["ref"]["version"]): r for r in projection["records"]}
+    def label_record(ref):
+        if not isinstance(ref, dict):
+            return {}
+        return (pinned.get((ref.get("collection"), ref.get("id"), ref["version"]), {}) if "version" in ref else
+                records.get((ref.get("collection"), ref.get("id")), {}))
+    rendered_labels = {}
+    def label_text(label):
+        if label not in rendered_labels:
+            parsed = _Scan()
+            parsed.feed("<span>" + render_text(label) + "</span>")
+            rendered_labels[label] = "".join(parsed.elements[0]["text"]).strip()
+        return rendered_labels[label]
+    def factual_label(row):
+        body = label_record(row.get("ref") or row.get("target")).get("body", {})
+        return label_text(row["label"]) if body.get("label") == row["label"] else row["label"]
+    original_labels = [label_record(r).get("body", {}).get("label") or
+                       r["collection"].replace("_", " ").removesuffix("s") for r in scope["target_refs"]]
+    expected_labels = [label_text(label) for label in original_labels]
     expected_targets = ", ".join(expected_labels) or (
         "Recorded items; no audit selected" if projection["audit_id"] is None else
         "No explicit targets recorded" if scope["mode"] == "full" else "No explicit audit targets recorded")
     target_rows = [e for e in descendants(targets[0]) if "data-proof-scope-target" in e["attrs"]] if len(targets) == 1 else []
+    shown_labels = [text(e) for e in target_rows]
+    # Legacy inputs without prepared label fragments still use escaped canonical text.
+    labels_match = len(shown_labels) == len(expected_labels) and all(
+        shown in (raw, rendered) for shown, raw, rendered in zip(shown_labels, original_labels, expected_labels))
+    if target_rows:
+        expected_targets = ", ".join(shown_labels)
     target_ids = [e["attrs"]["data-proof-scope-target"] for e in target_rows]
     expected_ids = [f"{r['collection']}:{r['id']}" for r in scope["target_refs"]]
     if len(mode) != 1 or text(mode[0]) != scope["mode"] or len(targets) != 1 or text(targets[0]) != expected_targets \
-            or target_ids != expected_ids or [text(e) for e in target_rows] != expected_labels:
+            or target_ids != expected_ids or not labels_match:
         failures.append("visible audit scope differs from the canonical scope")
     factual = projection["summary"].get("factual")
     if factual is not None:
@@ -729,31 +823,41 @@ def _visible_failures(scan, projection, *, build=None):
             "statement_support": "Read each result and application for its exact support conditions.",
             "independent_review": review.get("explanation", "Independent review: " + review["state"].replace("_", " ") + "."),
             **({"scope_explanation": factual["scope"]["explanation"]} if factual["scope"].get("explanation") else {}),
-            **{f"unresolved.{index}": f"{row['label']}: {row['availability']}" +
+            **{f"unresolved.{index}": f"{factual_label(row)}: {row['availability']}" +
                (f" (declared {row['kind']}; scope-dependent premise)" if row.get("kind") in ("assumption", "definition") else "")
                for index, row in enumerate(support["unresolved"])},
             **{f"source_limits.{index}": f"{row.get('source_path') or row['label']}: {row['description']}"
                for index, row in enumerate(factual["source_limits"])},
-            **{f"external.{index}": f"{row['label']}: {row['availability']}"
+            **{f"external.{index}": f"{factual_label(row)}: {row['availability']}"
                for index, row in enumerate(factual["unresolved_external_sources"])},
             **{f"qualification.{index}": note for index, note in enumerate(review["qualification_limitations"])},
+            **{f"exclusion.{index}": f"{factual_label(row)}: {row['reason']} Consequence: {row['consequence']}"
+               for index, row in enumerate(factual["scope"]["exclusions"])},
+        }
+        literal_facts = {
+            **{f"unresolved.{index}": f"{row['label']}: {row['availability']}" +
+               (f" (declared {row['kind']}; scope-dependent premise)" if row.get("kind") in ("assumption", "definition") else "")
+               for index, row in enumerate(support["unresolved"])},
+            **{f"external.{index}": f"{row['label']}: {row['availability']}"
+               for index, row in enumerate(factual["unresolved_external_sources"])},
             **{f"exclusion.{index}": f"{row['label']}: {row['reason']} Consequence: {row['consequence']}"
                for index, row in enumerate(factual["scope"]["exclusions"])},
         }
-        finding_counts = projection["summary"]["findings"].get("current_by_review_status")
-        if finding_counts is not None:
-            counts = [f"{glyphs[display_colors.get(status, 'gray')]}{finding_counts[status]} {status}"
-                      for status in ("severe", "moderate", "minor", "unresolved", "unrated") if finding_counts[status]]
-            expected["current_findings"] = "Current findings: " + ", ".join(counts) + "." if counts else \
-                "No current local findings recorded."
-            expected["finding_count_basis"] = "Examination outcomes count complete required mathematical examinations. " \
-                "Current findings describe separately recorded local concerns and may have different totals."
         shown = [(e["attrs"]["data-proof-fact"], text(e)) for e in scan.elements if "data-proof-fact" in e["attrs"]]
-        if sorted(shown) != sorted(expected.items()):
+        if sorted(key for key, _ in shown) != sorted(expected) or any(
+                value not in (expected.get(key), literal_facts.get(key, expected.get(key))) for key, value in shown):
             failures.append("visible scientific summary differs from the assessed snapshot facts")
-    reports = [e for e in scan.elements if "data-reader-report-state" in e["attrs"]]
+    report_fields = {attribute: [] for attribute in ("data-reader-report-state", "data-reader-build-kind",
+        "data-reader-review-level", "data-reader-requested-scope", "data-proof-findings", "data-reader-review-limits",
+        "data-reader-examination-progress", "data-reader-coverage-caveat", "data-reader-partial-note",
+        "data-proof-process-complete", "data-source-capture-note")}
+    for element in scan.elements:
+        for attribute in element["attrs"].keys() & report_fields.keys():
+            report_fields[attribute].append(element)
+    reports = report_fields["data-reader-report-state"]
     report = reports[0] if len(reports) == 1 else None
-    captures = [e for e in scan.elements if "data-source-capture-note" in e["attrs"]]
+    opening = report["children"][0] if report and report["children"] and report["children"][0]["tag"] == "p" else None
+    captures = report_fields["data-source-capture-note"]
     expected_captures = _source_capture_notes(projection)
     capture_mismatch = len(captures) != len(expected_captures)
     for index, (element, expected) in enumerate(zip(captures, expected_captures)):
@@ -781,49 +885,100 @@ def _visible_failures(scan, projection, *, build=None):
                 capture_mismatch |= shown != expected[key]
     if capture_mismatch:
         failures.append("saved source-capture notes are missing, changed, hidden or detached from their pinned source")
-    completion_text = ("Registered examinations complete." if projection["summary"]["progress"]["process_complete"]
-                       else "Registered examinations incomplete.")
-    report_paragraphs = [e for e in report["children"] if e["tag"] == "p"] if report is not None else []
-    process_rows = [e for e in scan.elements if "data-proof-process-complete" in e["attrs"]]
+    completion_text = _registered_examination_text(projection["summary"]["progress"])
+    mode = projection["summary"]["scope"]["mode"]
+    scope_text = "No audit selected." if projection["audit_id"] is None else (
+        _requested_scope_text(mode) or "Requested scope is in the audit summary.")
+
+    def opening_fact(attribute, expected, parent=opening):
+        rows = report_fields[attribute]
+        if expected is None:
+            return not rows
+        return (parent is not None and len(rows) == 1 and rows[0]["parent"] is parent
+                and "".join(rows[0]["text"]) == expected and visible_text(rows[0], expected.strip()))
+
+    process_rows = report_fields["data-proof-process-complete"]
     process = process_rows[0] if len(process_rows) == 1 else None
-    if not any(visible_text(paragraph, completion_text) for paragraph in report_paragraphs):
+    if not opening_fact("data-reader-requested-scope", scope_text):
+        failures.append("requested scope is missing, hidden or inconsistent")
+    if not opening_fact("data-reader-examination-progress", completion_text):
         failures.append("current examination state is missing, hidden or inconsistent")
     if not visible_text(process, completion_text, allow_disclosure=True):
         failures.append("summary examination state is missing, hidden or inconsistent")
-    if build is not None and build.get("kind") == "working":
-        working_limit = "This working report does not establish completion of the promised audit scope."
-        if not any(visible_text(paragraph, working_limit) for paragraph in report_paragraphs):
-            failures.append("working report promised-scope limitation is missing, hidden or inconsistent")
-        if not visible_text(process, working_limit, allow_disclosure=True):
-            failures.append("working summary promised-scope limitation is missing, hidden or inconsistent")
-    if report is not None and factual is not None:
-        required_limits = [review.get("explanation", "Independent review: " + review["state"].replace("_", " ") + "."),
-                           *review["qualification_limitations"],
+    if build is not None:
+        expected_kind = "Release report" if build.get("kind") == "release" else "Working report"
+        if not opening_fact("data-reader-build-kind", expected_kind):
+            failures.append("report kind is missing, hidden or inconsistent")
+        if not opening_fact("data-reader-coverage-caveat", _coverage_caveat(build.get("kind"), mode)):
+            failures.append("report coverage caveat is missing, hidden or inconsistent")
+        notes = report_fields["data-reader-partial-note"]
+        parent = notes[0]["parent"] if len(notes) == 1 else None
+        if not opening_fact("data-reader-partial-note", (build.get("finalization") or {}).get("partial_note"), parent) \
+                or parent is not None and (parent["parent"] is not report or "proof-coverage-limit" not in classes(parent)):
+            failures.append("saved partial note is missing, hidden or inconsistent")
+    if factual is not None:
+        required_limits = [*review["qualification_limitations"],
                            *(f"{row.get('source_path') or row['label']}: {row['description']}" for row in factual["source_limits"])]
-        if any(value not in text(report) for value in required_limits):
+        limit_rows = [e for e in descendants(report) if e["tag"] == "li"] if report else []
+        if any(not any(text(row) == value and visible_text(row, value) for row in limit_rows) for value in required_limits):
             failures.append("independent review or source limitations are absent from the visible report state")
+    expected_review = (review.get("explanation", "Independent review: " + review["state"].replace("_", " ") + ".")
+                       if factual is not None else "Independent review status is unavailable.")
+    if not opening_fact("data-reader-review-level", expected_review, report):
+        failures.append("the report's independent review state is missing, hidden or inconsistent")
+
+    finding_sections = report_fields["data-proof-findings"]
+    findings = finding_sections[0] if len(finding_sections) == 1 else None
+    main = report["parent"] if report else None
+    finding_header = findings["children"][0] if findings and findings["children"] else None
+    if main is None or main["attrs"].get("id") != "proof-main" or len(main["children"]) < 2 \
+            or main["children"][0] is not report or main["children"][1] is not findings or not visible(main) \
+            or findings["tag"] != "details" or "open" in findings["attrs"] \
+            or not finding_header or finding_header["tag"] != "summary" \
+            or not visible(finding_header, allowed_closed_element=findings):
+        failures.append("the closed Findings control must immediately follow the visible report state")
+    finding_summary = projection["summary"]["findings"]
+    statuses = ("severe", "moderate", "minor", "unresolved", "unrated")
+    counts = finding_summary.get("current_by_review_status")
+    labels = [(status, f"{glyphs[display_colors.get(status, 'gray')]}{counts[status]} {status}")
+              for status in statuses if counts is not None and counts[status]]
+    open_count = finding_summary.get("open")
+    empty_caption = " 0 current" if counts is not None else f" {open_count} open" if type(open_count) is int else ""
+    expected_title = "Findings" + (" " + " ".join(label for _, label in labels) if labels else empty_caption)
+    badges = [e for e in descendants(finding_header) if "data-proof-finding-status" in e["attrs"]] if finding_header else []
+    if text(finding_header) != expected_title or [e["attrs"]["data-proof-finding-status"] for e in badges] != [status for status, _ in labels] \
+            or any(not visible(e, allowed_closed_element=findings) for e in badges):
+        failures.append("the closed Findings control differs from the recorded current counts")
+    display = projection.get("finding_displays", {})
+    rank = {status: index for index, status in enumerate((*statuses, None, "historical"))}
+    expected_order = sorted(finding_summary["refs"], key=lambda identity: rank.get(display.get(identity, {}).get("status"), rank[None]))
+    finding_rows = [e for e in descendants(findings) if "data-proof-finding" in e["attrs"]] if findings else []
+    if [e["attrs"]["data-proof-finding"] for e in finding_rows] != expected_order:
+        failures.append("findings differ from their saved status or order")
+    for row in finding_rows:
+        status = display.get(row["attrs"]["data-proof-finding"], {}).get("status")
+        parent = row["parent"]
+        while parent is not None and parent is not findings and "data-proof-finding-history" not in parent["attrs"]:
+            parent = parent["parent"]
+        historical = parent is not None and "data-proof-finding-history" in parent["attrs"] and "open" not in parent["attrs"]
+        if historical != (status == "historical"):
+            failures.append("current and earlier findings must be displayed separately")
+            break
+
     work = {task["id"]: task for task in (projection.get("worklist") or {}).get("tasks", [])
             if task["required"] and task["state"] != "satisfied"}
-    pending_ids = {identity for identity, task in work.items()
-                   if task["role"] in ("independent", "coordinator")
-                   and task["kind"] != "source_fidelity" and task.get("outcome") == "supported"
-                   and task.get("freshness") != "current" and task.get("dependency_support") == "available"}
-    pending_details = [e for e in scan.elements if "data-reader-pending-review-details" in e["attrs"]]
-    pending = pending_details[0] if len(pending_details) == 1 else None
-    if pending is not None:
-        limit_surface = pending["parent"]
-        while limit_surface is not None and "data-reader-review-limits" not in limit_surface["attrs"]:
-            limit_surface = limit_surface["parent"]
-        inside_report = limit_surface
-        while inside_report is not None and inside_report is not report:
-            inside_report = inside_report["parent"]
-        summaries = [child for child in pending["children"] if child["tag"] == "summary"]
-        if pending["tag"] != "details" or limit_surface is None or limit_surface["tag"] != "details" \
-                or "open" not in limit_surface["attrs"] or inside_report is None \
-                or len(summaries) != 1 or text(summaries[0]) != "Pending review details" \
-                or not visible(summaries[0], allowed_closed_element=pending) \
-                or any(not visible(child, allowed_closed_element=pending) for child in descendants(summaries[0])):
-            pending = None
+    limit_sections = report_fields["data-reader-review-limits"]
+    limit_surface = limit_sections[0] if len(limit_sections) == 1 else None
+    limit_title = limit_surface["children"][0] if limit_surface and limit_surface["children"] else None
+    if work:
+        if limit_surface is None or limit_surface["tag"] != "details" or "open" in limit_surface["attrs"] \
+                or main is None or len(main["children"]) < 3 or main["children"][2] is not limit_surface \
+                or not limit_title or limit_title["tag"] != "summary" or text(limit_title) != "Per-target examination limits" \
+                or not visible(limit_title, allowed_closed_element=limit_surface) \
+                or any(not visible(child, allowed_closed_element=limit_surface) for child in descendants(limit_title)):
+            failures.append("per-target examination limits must be in a closed disclosure below Findings")
+    elif limit_sections:
+        failures.append("an examination limits disclosure is present without saved per-target limits")
     rows = [e for e in scan.elements if "data-proof-review-limit" in e["attrs"]]
     if not _multiset_equal([e["attrs"]["data-proof-review-limit"] for e in rows], list(work)):
         failures.append("current examination limitations differ from the saved required material")
@@ -847,15 +1002,19 @@ def _visible_failures(scan, projection, *, build=None):
         if task.get("dependency_support") and task["dependency_support"] != "available":
             consequence += " Premise support: " + task["dependency_support"] + "."
         target = f"{task['target']['collection']}:{task['target']['id']}"
+        parent = row["parent"]
+        while parent is not None and parent is not limit_surface:
+            parent = parent["parent"]
         if row["attrs"].get("data-proof-review-kind") != task["kind"] \
                 or row["attrs"].get("data-proof-review-target") != target \
-                or not visible(row, allowed_closed_element=pending if task["id"] in pending_ids else None) \
+                or parent is None or not visible(row, allowed_closed_element=limit_surface) \
                 or not text(row).endswith(": " + consequence):
             failures.append(f"current examination limitation lost its saved consequence: {task['id']}")
     notes = [e for e in scan.elements if "data-proof-limitation" in e["attrs"]]
     expected_notes = _saved_limitations(projection)
     if [(e["attrs"].get("data-proof-limitation-index"), text(e)) for e in notes] != \
-            [(str(index), note) for index, note in enumerate(expected_notes)] or any(not visible(e) for e in notes):
+            [(str(index), note) for index, note in enumerate(expected_notes)] or any(
+                not visible_text(e, text(e)) or e["parent"]["parent"] is not report for e in notes):
         failures.append("saved scientific or mixed review limitations were omitted, changed or hidden")
     return failures
 
@@ -984,11 +1143,12 @@ def _reader_failures(scan, projection):
         failures.append("reader overview is missing or duplicated")
     rendered_text = {}
 
-    def inside_overview(element, detail):
+    def inside_overview(element, detail, *, interactive=False):
         current, found = element, False
         while current:
             attrs = current["attrs"]
             if current["tag"] == "template" or "hidden" in attrs or attrs.get("aria-hidden") == "true" \
+                    or (interactive and "inert" in attrs) \
                     or "display:none" in attrs.get("style", "").replace(" ", "").lower():
                 return False
             if attrs.get("data-reader-overview") == detail:
@@ -1126,15 +1286,15 @@ def _reader_failures(scan, projection):
                 explanations[key, context] = explanation
     shown_explanations = Counter()
 
-    def support_visible(element, key):
-        if not inside_overview(element, key[0]):
+    def support_visible(element, key, *, disclosure=None):
+        if not inside_overview(element, key[0], interactive=disclosure is not None):
             return False
         for parent in ancestors(element):
             # Internal, historical and summary applications may be disclosed as a
             # whole. Their support notice must remain visible within that row.
             if key[1].startswith("application:") and "data-reader-application" in parent["attrs"]:
                 return parent["attrs"]["data-reader-application"] == key[1].split(":")[1]
-            if parent["tag"] == "details" and "open" not in parent["attrs"]:
+            if parent["tag"] == "details" and "open" not in parent["attrs"] and parent is not disclosure:
                 return False
         return True
 
@@ -1167,10 +1327,25 @@ def _reader_failures(scan, projection):
         shown_links = [e for e in children if "data-reader-support-link" in e["attrs"]]
         if Counter(e["attrs"]["data-reader-support-link"] for e in shown_links) != Counter(links.keys()):
             failures.append(f"reader support links differ from their context: {key}")
+        # Only the local evidence disclosure on an item input may defer support pins.
+        # The blocker message and its named target must still be visible in the row.
+        disclosure = None
+        row = next((parent for parent in ancestors(element) if "data-reader-application" in parent["attrs"]), None)
+        if key[1].startswith("application:") and row and \
+                row["attrs"]["data-reader-application"] == key[1].split(":")[1]:
+            evidence = [e for e in element["children"] if "data-reader-support-evidence" in e["attrs"]]
+            if len(evidence) == 1:
+                candidate = evidence[0]
+                summary = candidate["children"][0] if candidate["children"] else None
+                if candidate["tag"] == "details" and summary and summary["tag"] == "summary" \
+                        and not summary["children"] and "".join(summary["text"]).strip() \
+                        and inside_overview(summary, key[0], interactive=True):
+                    disclosure = candidate
         for link in shown_links:
-            ref = links.get(link["attrs"]["data-reader-support-link"])
+            role = link["attrs"]["data-reader-support-link"]
+            ref = links.get(role)
             if ref is None or link["attrs"].get("data-reader-support-ref") != pin(ref) \
-                    or not support_visible(link, key) \
+                    or not support_visible(link, key, disclosure=disclosure if role != "target" else None) \
                     or not any(child["attrs"].get("data-jump-record") == pin(ref) for child in link["children"]):
                 failures.append(f"reader support link does not reach its pinned evidence: {key}")
     for key in explanations:
@@ -1316,8 +1491,12 @@ def frozen_render_input(snapshot: dict, *, snapshot_sha256: str) -> dict:
                           "process_complete": snapshot["process_complete"],
                           "representation_settled": snapshot["representation_settled"],
                           "finalization_blockers": snapshot["finalization_blockers"],
-                          "finalization_blocker_count": snapshot["finalization_blocker_count"]}},
-            "projection": snapshot["projection"], "display": _display_metadata(snapshot["projection"])}
+                          "finalization_blocker_count": snapshot["finalization_blocker_count"],
+                          **({"partial_note": snapshot["partial_note"]} if "partial_note" in snapshot else {})}},
+            "projection": snapshot["projection"],
+            **({"source_files": [source["body"]["path"] for source in snapshot["sources"]]}
+               if "sources" in snapshot else {}),
+            "display": _display_metadata(snapshot["projection"])}
 
 
 def _restore_output(path, backup, existed):
@@ -1334,6 +1513,7 @@ def _delivery_brief(snapshot, frozen, *, source_capture_notes=None):
     factual = summary.get("factual") or {}
     scope = factual.get("scope") or {}
     work = factual.get("work") or {}
+    progress = summary.get("progress") or {}
     effective_outcomes = work.get("current_effective_outcomes")
 
     def selected(items, limit=3, total=None):
@@ -1361,6 +1541,8 @@ def _delivery_brief(snapshot, frozen, *, source_capture_notes=None):
     return {"title": (snapshot.get("paper") or {}).get("title"),
         "kind": snapshot.get("kind"), "process_complete": snapshot.get("process_complete"),
         "representation_settled": snapshot.get("representation_settled"),
+        "progress": {key: progress.get(key) for key in ("required_obligations", "completed_current_obligations")},
+        **({"partial_note": snapshot["partial_note"]} if "partial_note" in snapshot else {}),
         "scope": {"mode": scope.get("mode", (snapshot.get("scope") or {}).get("mode")),
             "requested": selected(scope.get("requested"), 5),
             "exclusions": selected(scope.get("exclusions")), "explanation": scope.get("explanation")},
@@ -1414,23 +1596,22 @@ def _delivery_message(brief, *, output, summary_path):
     report_kind = kind if kind in ("working", "release") else "saved"
     scope = brief.get("scope") or {}
     mode = scope.get("mode")
-    scope_text = "Scope: " + text(mode) if mode else "Saved scope is in the frozen summary"
+    scope_text = _requested_scope_text(mode) or "Saved scope is in the frozen summary."
     if mode == "full" and scope.get("explanation"):
-        scope_text += ". " + text(scope["explanation"])
-    elif mode and mode != "full":
+        scope_text += " " + text(scope["explanation"]).rstrip(".") + "."
+    elif mode in ("focused", "triage"):
         total = (scope.get("requested") or {}).get("total")
-        scope_text += (f" ({total} requested targets; full saved scope in the frozen summary)"
-                       if isinstance(total, int) and not isinstance(total, bool) and total >= 0 else
-                       " (full saved scope in the frozen summary)")
-    paragraphs = [f"{title}: {report_kind} audit report. {scope_text.rstrip('.')}."]
+        scope_text = scope_text.rstrip(".") + (
+            f" ({total} requested targets; full saved scope in the frozen summary)."
+            if type(total) is int and total >= 0 else " (full saved scope in the frozen summary).")
+    state = [scope_text, _registered_examination_text(brief.get("progress") or {}), _coverage_caveat(kind, mode)]
+    if brief.get("partial_note"):
+        state.append("**Reported coverage limit** · " + text(brief["partial_note"]))
+    paragraphs = [f"{title}: {report_kind} audit report. " + " ".join(part for part in state if part)]
 
-    complete = brief.get("process_complete")
-    completion = ("Examination complete." if complete is True else
-                  "Examination remains incomplete." if complete is False else "")
-    if kind == "working" and complete is True:
-        completion += " This working report does not establish completion of the promised audit scope."
-    elif complete is True:
-        completion += " Examination completion does not establish that every statement is supported."
+    completion = ""
+    if kind == "release" and brief.get("process_complete") is True:
+        completion = "Completion of registered examinations does not establish that every statement is supported."
     display = brief.get("review_display") or {}
     assessment_text = display.get("explanation") or display.get("status")
     if assessment_text:

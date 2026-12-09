@@ -245,6 +245,31 @@ class ScientificReaderContentTests(unittest.TestCase):
         self.assertNotIn('Earlier source comparison note', panel)
         self.assertEqual(receipt['source_comparison']['status'], 'complete')
 
+    def test_generic_limits_appear_once_above_graph_or_index(self):
+        prepared = records.prepare_records(reviewed(fixture()), FIXTURE.parent)
+        next(item for item in prepared['items'] if item['id'] == 'key-bound')['label'] = 'Lemma 1 "A" <B> & C'
+        explanation = "This map describes the paper's argument and recorded inputs; it does not verify proofs or establish that those inputs are jointly sufficient."
+        for mode in ('dag', 'index'):
+            with self.subTest(mode=mode):
+                prepared['graph_mode'] = mode
+                html = self.render_prepared(prepared)
+                self.assertEqual(reader_html(html).count(explanation), 1)
+                self.assertNotIn('This explanation supplies no additional proof support.', html)
+                self.assertNotIn('Their joint sufficiency has not been verified by this overview.', html)
+                def item_panel(item_id):
+                    if mode == 'dag':
+                        return panel_html(html, item_id)
+                    return re.search(r'<article[^>]*data-proof-index-item="' + item_id + r'"[^>]*>([\s\S]*?)</article>', html).group(1)
+
+                incoming = item_panel('main-result')
+                outgoing = item_panel('key-bound')
+                self.assertIn('Prerequisites (1)', incoming)
+                self.assertIn('Used by (1)', outgoing)
+                button = ('data-reader-open="use:use-e010f28b22255258" '
+                          'aria-label="Connection details from Lemma 1 &quot;A&quot; &lt;B&gt; &amp; C to Theorem 1">Connection details</button>')
+                self.assertIn(button, incoming)
+                self.assertIn(button, outgoing)
+
     def test_stale_note_does_not_become_a_current_comparison(self):
         data = reviewed(fixture())
         note = 'The conclusion requires the incoming independence assumption.'
@@ -370,7 +395,7 @@ class ScientificReaderContentTests(unittest.TestCase):
         data['items'][3]['proof_idea'] = r'Use $\unresolvedReaderMacro{x}$ without dropping the hypothesis $\alpha>0$.'
         html, receipt = self.render(revised(data))
         visible = reader_html(html)
-        self.assertIn('Theorem 1 (proof idea)', visible)
+        self.assertIn('Theorem 1 · proof idea', visible)
         self.assertIn(r'\unresolvedReaderMacro{x}', visible)
         self.assertIn(r'\alpha&gt;0', visible)
         self.assertNotIn('<code>main-result</code>', visible)

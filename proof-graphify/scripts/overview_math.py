@@ -6,7 +6,7 @@ import re
 
 def __getattr__(name):
     # Defer core imports until the database entry point has checked its bundle.
-    if name in {"CONFIGURATION", "MATHML_NS", "_argument_operator", "_convert",
+    if name in {"CONFIGURATION", "MATHML_NS", "_named_operators", "_convert",
                 "_group_scripted_binomials", "_independence_symbol", "_sized_named_bars",
                 "_spans", "_alphabet_maps", "_alphabet_mathml", "has_math"}:
         from paper_core import math_render

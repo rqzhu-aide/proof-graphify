@@ -221,7 +221,7 @@ def consolidate_drafts(bundles):
                 owner = resolve(item["owner"], origin["namespace"], f"{origin['namespace']}/{item['local_id']}/owner") \
                     if "owner" in item else {"collection": "items", "id": unit["owner_id"]} if unit.get("owner_id") else None
                 body = {"kind": item["kind"], "label": item["label"], "caption": item["label"],
-                        "statement": {"form": "verbatim", "text": item["statement"]}, "passages": passages,
+                        "statement": {"form": "transcription", "text": item["statement"]}, "passages": passages,
                         "aliases": unit.get("aliases", []), "uncertainty": None, "origin": "source",
                         "owner_id": owner.get("id") if owner else None, "scope_id": None}
                 if "proof_idea" in unit:

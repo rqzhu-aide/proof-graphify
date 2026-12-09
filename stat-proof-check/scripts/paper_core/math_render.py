@@ -555,10 +555,11 @@ def _sized_named_bars(tex: str) -> str:
     return _SIZED_BAR_RE.sub(replace, tex)
 
 
-def _argument_operator(tex: str) -> str:
-    r"""Render the actual \arg command as an operator in converter input only."""
-    return re.sub(r"\\arg(?![A-Za-z])", lambda match: (
-        match.group(0) if _escaped(tex, match.start()) else r"\operatorname{arg}"
+def _named_operators(tex: str) -> str:
+    r"""Render exact \arg, \logit and \expit controls in converter input only."""
+    return re.sub(r"\\(arg|logit|expit)(?![A-Za-z])", lambda match: (
+        match.group(0) if _escaped(tex, match.start()) else
+        r"\operatorname{" + match.group(1) + "}"
     ), tex)
 
 
@@ -592,7 +593,7 @@ def _convert(tex: str, display: str) -> tuple[str | None, str]:
         body, equation_tag = _split_terminal_tag(tex, display)
         converter_tex = _outer_aligned(body, display)
         _check_tex(converter_tex)
-        adapted = _independence_symbol(_argument_operator(_sized_named_bars(_group_scripted_binomials(converter_tex))))
+        adapted = _independence_symbol(_named_operators(_sized_named_bars(_group_scripted_binomials(converter_tex))))
         # Suppress converter-invented numbers without rewriting source TeX.
         adapted = re.sub(r"\\(?:begin|end)\s*\{align\}", lambda match: (
             match.group(0) if _escaped(adapted, match.start()) else

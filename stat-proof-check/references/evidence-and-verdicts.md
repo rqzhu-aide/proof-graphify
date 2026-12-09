@@ -45,7 +45,7 @@ identified by traceable locators in reasoning or coverage notes, retaining its
 limitations; prose citations do not bind evidence or establish support. Repair
 harmless citation formatting without repeating examination. When support relies
 on newly consumed evidence, the coordinator captures it and prepares the affected
-assignment. For an unchanged independent question, use the existing context
+assignment. For an unchanged source-only question, use the existing context
 extension and return an honest response naming that packet. Reuse current reasoning
 and already examined passages; examine only material still unexamined or materially
 changed, or leave support unresolved.
@@ -56,7 +56,7 @@ A completed examination uses one of these outcomes:
 
 | Outcome | Meaning |
 |---|---|
-| `supported` | This exact local obligation follows under its represented premises and scope. |
+| `supported` | The exact local obligation follows at its stated strength and scale under its represented premises and scope. If the argument establishes only a weaker, differently scaled, or more restricted claim, state what it establishes in the reasoning and use `gap` for a missing inference to the exact claim. |
 | `gap` | The supplied argument does not establish its obligation; identify the missing or invalid inference. |
 | `refuted` | Exact evidence contradicts the assertion being examined under its claimed hypotheses. |
 | `inconclusive` | Substantive examination cannot resolve this obligation with the available evidence. |
@@ -198,7 +198,7 @@ calibration, not a universal journal grading standard.
   when the boundary needs clarification. Numerical evidence gives context, not an
   extension of the theorem. If the paper promises the guarantee for the implemented
   rule, assess that promise at its actual impact.
-- A false incidental formula is not automatically severe. A positive factor independent of the candidate preserves an objective's optimizer, but need not preserve its value, rate or uncertainty formula. An obvious normalization correction with unchanged intended choice and guarantee can be minor. Otherwise assess the affected claim at its established impact or retain uncertainty. An auxiliary defect does not automatically invalidate the main result.
+- Rate an error in an auxiliary calculation by its effect on the affected assertion and the conclusions that use it. If its impact is uncertain, say so.
 - A presentation concern outside the assigned inference must not turn a supported
   composition into `gap`. If that inference fails, retain `gap` even when severity
   is minor. A sufficient alternative route can preserve exact-target support while

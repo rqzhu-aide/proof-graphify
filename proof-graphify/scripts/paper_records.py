@@ -1849,7 +1849,7 @@ def _prepare_records_validated(data, base_dir):
     files = {f['id']: f for f in data['source_revision']['files']}
     anchors = {a['id']: a for a in data['anchors']}
     prepared = {'schema_version': 3, 'title': data['title'], 'scope': data['scope'],
-                'source': {'title': data['source_revision']['title']},
+                'source': {'title': data['source_revision']['title'], 'files': [row['path'] for row in files.values()]},
                 'items': [], 'details': [], 'uses': [], 'detail_uses': [], 'warnings': []}
     observations, fidelity, _ = _comparison_state(data)
     comparisons = {(row['target']['collection'], row['target']['id']): row for row in observations}

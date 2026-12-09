@@ -3,6 +3,7 @@
 This is not browser layout, pointer hit testing, or a visual review. The real
 generated adapter runs against a focus stub; every emitted script is also parsed.
 """
+from copy import deepcopy
 from html.parser import HTMLParser
 import json
 from pathlib import Path
@@ -80,22 +81,31 @@ class ReaderInteractionTests(unittest.TestCase):
             "schema_version": 3, "graph_mode": "dag", "title": "Shallow reader fixture",
             "details": [], "detail_uses": [],
             "scope": "Two synthetic statements; no mathematical assessment.",
-            "source": {"title": "Reader fixture"}, "main_items": ["result"],
+            "source": {"title": "Reader fixture", "files": ["main.tex", "supp.tex"]}, "main_items": ["result"],
             "items": [
                 {"id": "assumption", "kind": "assumption", "label": "Assumption 1", "caption": "Independent observations <literal> & finite variance",
                  "statement_html": "ASSUMPTION_TEXT: the observations are independent and have finite variance."},
                 {"id": "result", "kind": "theorem", "label": "Theorem 2", "caption": "Variance identity",
+                 "aliases": ["Variance decomposition theorem", "Theorem 12 (supp.)"],
                  "statement_html": "RESULT_TEXT: the variance of the average is the individual variance divided by the sample size.",
                  "source_passages": [{"role": "statement", "source_display": "main.tex:42",
                                       "source_excerpt": "SOURCE_QUOTE: the saved variance identity uses independent observations. </script><script>literal_source()</script> & <literal>"}]},
                 {"id": "moment", "kind": "assumption", "label": "Assumption 3", "caption": "Second moment",
                  "statement_html": "MOMENT_TEXT: the common second moment is finite."},
             ],
-            "uses": [{"id": "independence-use", "from": "assumption", "to": "result", "type": "dependency",
+                "uses": [{"id": "independence-use", "from": "assumption", "to": "result", "type": "dependency",
+                      "label": "Independence removes covariance",
                       "regime": "Fixed sample", "reason": "RELATION_TEXT: independence removes the covariance terms."}],
         }
         dataset["uses"].append({"id": "moment-use", "from": "moment", "to": "result", "type": "dependency",
                                 "reason": "The variance identity uses the finite second moment."})
+        cls.dataset = deepcopy(dataset)
+        for supplement, paper in [(1, "3.1"), (3, "3.2"), (5, "3.3"), (8, "3.4"), (9, "3.5"), (11, "4.1")]:
+            dataset["items"].append({
+                "id": f"rf-{supplement}", "kind": "theorem", "label": f"Theorem {paper}",
+                "aliases": [f"Theorem {supplement} (supp)"],
+                "statement_html": f"RF_RESULT_{supplement}: a synthetic result with supplementary numbering.",
+            })
         prepared, output = cls.base / "prepared.json", cls.base / "overview.html"
         prepared.write_text(json.dumps(dataset), encoding="utf-8")
         rendered = subprocess.run([NODE, str(SKILL / "scripts/render.mjs"), str(prepared), str(output)],
@@ -154,6 +164,49 @@ class ReaderInteractionTests(unittest.TestCase):
         self.assertTrue(result["template_bytes_preserved"])
         self.assertTrue(result["pointer_and_keyboard_preview"])
         self.assertTrue(result["leave_selection_and_print_dismissal"])
+
+    def test_graph_keyboard_navigation_respects_packed_components_and_record_order(self):
+        dataset = deepcopy(self.dataset)
+        dataset["graph_mode"] = "cyclic"
+
+        def item(id):
+            dataset["items"].append({"id": id, "kind": "lemma", "label": f"Lemma {id}",
+                                     "statement_html": "A synthetic statement."})
+
+        def use(source, target):
+            return {"id": f"use-{source}-{target}", "from": source, "to": target, "type": "dependency",
+                    "reason": "A synthetic dependency."}
+
+        item("late")
+        dataset["uses"] = [
+            dataset["uses"][1], dataset["uses"][0],
+            use("assumption", "late"), use("result", "late"),
+        ]
+        for id in ("third", "fourth", "fifth"):
+            item(id)
+            dataset["uses"].append(use(id, "result"))
+        for prefix in ("b", "c", "d"):
+            middle, end = f"{prefix}-middle", f"{prefix}-end"
+            item(middle)
+            item(end)
+            dataset["uses"].append(use(middle, end))
+            for i in range(5):
+                source = f"{prefix}-{i}"
+                item(source)
+                dataset["uses"].append(use(source, middle))
+        dataset["uses"].append(use("d-end", "d-end"))
+
+        prepared, output = self.base / "keyboard.json", self.base / "keyboard.html"
+        prepared.write_text(json.dumps(dataset), encoding="utf-8")
+        rendered = subprocess.run([NODE, str(SKILL / "scripts/render.mjs"), str(prepared), str(output)],
+                                  capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(rendered.returncode, 0, rendered.stderr)
+        parsed = ReaderDocument(output.read_text(encoding="utf-8"))
+        packet = self.base / "keyboard-dom.json"
+        packet.write_text(json.dumps({"document": parsed.root, "scripts": parsed.scripts}), encoding="utf-8")
+        result = subprocess.run([NODE, str(SKILL / "tests/fixtures/reader-interaction.mjs"), str(packet), "keyboard"],
+                                capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_initial_public_item_and_connection_fragments_reveal_saved_content(self):
         for mode in ("fragment", "fragment-use", "fragment-index", "fragment-use-index"):

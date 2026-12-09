@@ -1,7 +1,7 @@
 ---
 name: stat-proof-check
 metadata:
-  version: "3.4.16"
+  version: "3.5.6"
 description: Rigorous, non-formal proof audits from manuscript and supplement sources to a graph database, findings and an Archify HTML report. Use only when explicitly invoked as $stat-proof-check.
 ---
 
@@ -39,7 +39,7 @@ Examination coverage and mathematical outcome are separate. Whole-unit scope ref
 
 ## Scientific work
 
-Read exact statements, applicable setup, full proofs, continuations, supplements and relevant macros. Check consequential PDF symbols visually. Preserve source excerpts and file/page locations. Match differently numbered results by their actual claims and hypotheses.
+Read exact statements, applicable setup, full proofs, continuations, supplements and relevant macros. Save the claim as stated, retaining its hypotheses and named assumption references. Use the source's notation and delimited LaTeX for the assertion itself when it is formula-bearing, and words for a qualitative claim. When the supplied proof gives a clear strategy, save its decisive relation and what follows from it in the proof idea. Check consequential PDF symbols visually and preserve excerpts with their file and page locations. If the supplied proof establishes a materially different claim, retain the printed version of the disputed part in the registered statement. In the existing assessment, cite the passages for the two forms and identify any proposed repair as such. Match differently numbered results by their actual claims and hypotheses.
 
 Show decisive mathematical reasoning, hypotheses and limitations. Preserve AND premises, alternative proof routes and local assumptions. A valid supplier application does not by itself validate the joint inference. A failed written proof does not refute its theorem, and an alternative proof does not erase its defect.
 

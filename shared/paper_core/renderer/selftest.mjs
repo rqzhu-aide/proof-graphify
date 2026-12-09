@@ -123,12 +123,17 @@ function checkReader(results) {
   const input = readerFixture(), rendered = renderProjection(Buffer.from(JSON.stringify(input)));
   const scan = scanHtml(rendered.html), overview = scan.elements.find(row => row.attrs['data-reader-overview'] && row.attrs.class === 'proof-reader-overview');
   const overviewText = textOf(scan, overview), problems = [];
-  for (const text of ['Exact audited statement','Proof idea','Prerequisites','Boundary case remains unable to verify.','Only for x > 0.','cases inference','One blocking requirement','private scope'])
+  for (const text of ['Statement selected for review','Proof idea','Inputs shown for this result','Boundary case remains unable to verify.','Only for x > 0.','cases inference','One blocking requirement','private scope'])
     if (!overviewText.includes(text)) problems.push(`missing ${text}`);
   const fields = scan.elements.filter(row => row.attrs['data-reader-detail'] === overview.attrs['data-reader-overview'] && row.attrs['data-reader-field']);
   if (!fields.some(row => row.attrs['data-reader-context'] === 'target:0' && row.attrs['data-reader-field'] === 'statement.text' && row.attrs['data-reader-ref'].endsWith(':1')))
     problems.push('the opening statement lost its historical pin');
   const strategy = fields.find(row => row.attrs['data-reader-field'] === 'proof_idea');
+  const inputsHeading = scan.elements.find(row => row.tag === 'h4' && row.start > overview.start &&
+    row.closeEnd < overview.closeEnd && textOf(scan, row) === 'Inputs shown for this result');
+  const finding = fields.find(row => row.attrs['data-reader-context'] === 'finding:0' && row.attrs['data-reader-field'] === 'description');
+  if (!(strategy && inputsHeading && finding && strategy.start < inputsHeading.start && inputsHeading.start < finding.start))
+    problems.push('the selected result must explain its argument and inputs before the full findings');
   const enclosedBy = (element, attribute) => { for (let parent = element.parent; parent; parent = parent.parent) if (Object.hasOwn(parent.attrs,attribute)) return true; return false; };
   const repeated = fields.find(row => row.attrs['data-reader-context'] === 'application:0:scope:1' && row.attrs['data-reader-field'] === 'conditions.0');
   const novel = fields.find(row => row.attrs['data-reader-context'] === 'application:0:scope:0' && row.attrs['data-reader-field'] === 'conditions.0');
@@ -153,6 +158,12 @@ function checkReader(results) {
   const applicationSupport = scan.elements.find(row => row.attrs['data-reader-support'] === 'application:0');
   if (!applicationAssessment || initiallyDisclosed(applicationAssessment)) problems.push('full application assessment should be disclosed');
   if (applicationSupport && !initiallyDisclosed(applicationSupport)) problems.push('application support notice was hidden with assessment details');
+  for (const level of ['target:0', 'application:0']) {
+    const notice = scan.elements.find(row => row.attrs['data-reader-support'] === level);
+    const pin = notice && scan.elements.find(row => row.attrs['data-reader-support-link'] === 'application' &&
+      row.start > notice.start && row.closeEnd < notice.closeEnd);
+    if (!pin || initiallyDisclosed(pin) !== (level === 'target:0')) problems.push('blocking application access is misplaced for ' + level);
+  }
   const changed = rendered.html.slice(0,strategy.openEnd) + 'Changed strategy.' + rendered.html.slice(strategy.closeStart);
   if (representationReceipt(rendered.model,scanHtml(changed)).status !== 'fail') problems.push('altered opening strategy passed representation acceptance');
   const removed = rendered.html.slice(0,strategy.start) + rendered.html.slice(strategy.closeEnd);
@@ -196,7 +207,7 @@ function checkReaderClutter(results) {
   const opening = scan.elements.find(row => Object.hasOwn(row.attrs, 'data-reader-report-state'));
   const openingText = textOf(scan, opening);
   if (openingText.includes(target.ref.id)) problems.push('technical record IDs still precede the graph');
-  for (const text of ['Registered examinations incomplete.', 'The final proof page is unavailable.', 'Independent review is unavailable.', 'no exact establishing argument is registered.', mixed])
+  for (const text of ['8 of 13 registered examinations are complete.', 'The final proof page is unavailable.', 'Independent review is unavailable.', 'no exact establishing argument is registered.', mixed])
     if (!openingText.includes(text)) problems.push(`reader lost a material limitation: ${text}`);
   const diagnosticRows = scan.elements.filter(row => Object.hasOwn(row.attrs, 'data-proof-limitation'));
   const isFolded = row => { for (let parent = row.parent; parent; parent = parent.parent)
@@ -214,19 +225,29 @@ function checkReaderClutter(results) {
 }
 
 function checkReportStates(results) {
-  const workingLimit = 'This working report does not establish completion of the promised audit scope.';
   const cases = [
-    {name:'working-complete', fixture:'long_math.json', kind:'working', complete:true},
-    {name:'working-incomplete', fixture:'dag_small.json', kind:'working', complete:false},
-    {name:'release', fixture:'long_math.json', kind:'release', complete:true},
+    {name:'working-complete', fixture:'long_math.json', kind:'working', mode:'full', complete:true,
+      completion:'All 7 registered examinations are complete.', caveat:'Whole-paper coverage is unconfirmed.'},
+    {name:'working-incomplete', fixture:'dag_small.json', kind:'working', mode:'focused', complete:false,
+      completion:'8 of 13 registered examinations are complete.', caveat:'Completion of the requested focus is unconfirmed.'},
+    {name:'working-triage', fixture:'dag_small.json', kind:'working', mode:'triage', complete:false,
+      completion:'8 of 13 registered examinations are complete.', caveat:'Triage records preliminary review.'},
+    {name:'working-historical-counts', fixture:'long_math.json', kind:'working', mode:'full', complete:true,
+      omitCounts:true, completion:'Registered examination counts are unavailable.', caveat:'Whole-paper coverage is unconfirmed.'},
+    {name:'release', fixture:'long_math.json', kind:'release', mode:'full', complete:true,
+      completion:'All 7 registered examinations are complete.'},
   ];
   for (const entry of cases) {
     const input = JSON.parse(readFileSync(path.join(FIXTURES, entry.fixture), 'utf8'));
     input.build.kind = entry.kind;
+    input.projection.summary.scope.mode = entry.mode;
+    if (entry.omitCounts) {
+      delete input.projection.summary.progress.required_obligations;
+      delete input.projection.summary.progress.completed_current_obligations;
+    }
     const saved = JSON.stringify(input.projection), rendered = renderProjection(Buffer.from(JSON.stringify(input)));
     const scan = scanHtml(rendered.html), problems = [];
-    const completion = entry.complete ? 'Registered examinations complete.' : 'Registered examinations incomplete.';
-    const opposite = entry.complete ? 'Registered examinations incomplete.' : 'Registered examinations complete.';
+    const opposite = 'All 100 registered examinations are complete.';
     const opening = scan.elements.find(row => Object.hasOwn(row.attrs, 'data-reader-report-state'));
     const process = scan.elements.find(row => Object.hasOwn(row.attrs, 'data-proof-process-complete'));
     const rejectChange = (element, original, replacement, diagnostic, label) => {
@@ -238,25 +259,109 @@ function checkReportStates(results) {
         problems.push(`${label} passed its representation check`);
     };
     for (const [label, element, diagnostic] of [
-      ['headline', opening, 'the always-visible report state and limitations differ from the saved snapshot'],
+      ['headline', opening, 'the report state, limitations or source evidence differ from the saved snapshot'],
       ['summary', process, 'the visible audit scope, exclusions or completion text differs from the saved summary'],
     ]) {
       if (!element) { problems.push(`missing ${label}`); continue; }
       const text = textOf(scan, element);
-      if (!text.includes(completion) || text.includes(opposite) || text.includes('Required examinations'))
+      if (!text.includes(entry.completion) || text.includes(opposite) || text.includes('Required examinations'))
         problems.push(`${label} misstated registered examination completion`);
-      if (text.includes(workingLimit) !== (entry.kind === 'working'))
-        problems.push(`${label} misstated the working scope limitation`);
-      rejectChange(element, completion, opposite, diagnostic, `${label}: altered registered completion`);
-      if (entry.kind === 'working')
-        rejectChange(element, ' ' + workingLimit, '', diagnostic, `${label}: omitted working scope limitation`);
+      rejectChange(element, entry.completion, opposite, diagnostic, `${label}: altered registered completion`);
+      if (entry.caveat && text.includes(entry.caveat) !== (label === 'headline'))
+        problems.push(`${label} misplaced the working scope limitation`);
+      if (entry.caveat && label === 'headline')
+        rejectChange(element, entry.caveat, '', diagnostic, `${label}: omitted working scope limitation`);
     }
-    if (!textOf(scan, opening).startsWith(entry.kind === 'release' ? 'Release report' : 'Working report'))
+    if (!textOf(scan, opening).startsWith(entry.kind === 'release' ? 'Proof Check · Release report' : 'Proof Check · Working report'))
       problems.push('report kind label changed');
     const embedded = scan.elements.find(row => row.attrs.id === 'proof-projection');
     if (input.projection.summary.progress.process_complete !== entry.complete || JSON.stringify(JSON.parse(embedded.text)) !== saved)
       problems.push('report wording changed saved completion or scientific evidence');
     results.push({check:`reader:report-state:${entry.name}`, ok:!problems.length, problems});
+  }
+}
+
+function checkPreparedLabels(results) {
+  const math = '<math display="inline"><semantics><mi>V</mi><annotation encoding="application/x-tex">V</annotation></semantics></math>';
+  const cases = [
+    {name:'prepared',label:'Supplier criterion: $V$',fragment:`Supplier criterion: ${math}`,expected:'Supplier criterion'},
+    {name:'missing',label:'Supplier criterion: $V$',expected:'Supplier criterion: $V$'},
+    {name:'failed',label:'Supplier criterion: $V$ and $\\bad$',fragment:`Supplier criterion: ${math} and <span class="math-fallback"><code>\\bad</code></span>`,expected:'Supplier criterion: $V$ and $\\bad$'},
+    {name:'formula-only',label:'$V$',fragment:math,expected:'$V$'},
+    {name:'separator-after-math',label:'$V$: criterion',fragment:`${math}: criterion`,expected:'$V$: criterion'},
+    {name:'plain-unsafe',label:'Supplier <script>alert(1)</script>: literal',expected:'Supplier <script>alert(1)</script>: literal'},
+    {name:'ordinary-collision',label:'Supplier criterion: $V$',fragment:`Supplier criterion: ${math}`,collision:'Supplier criterion',expected:'Supplier criterion: $V$'},
+    {name:'prefix-collision',label:'Supplier criterion: $V$',fragment:`Supplier criterion: ${math}`,collision:'Supplier criterion: $W$',expected:'Supplier criterion: $V$'},
+  ];
+  for (const entry of cases) {
+    const input = JSON.parse(readFileSync(path.join(FIXTURES,'dag_small.json'),'utf8'));
+    const node = input.projection.nodes.find(row => row.kind === 'external_result');
+    const putLabel = (target,label,fragment) => {
+      target.label = label;
+      const key = `${target.item_ref.collection}:${target.item_ref.id}:${target.item_ref.version}`;
+      input.projection.records.find(row => `${row.ref.collection}:${row.ref.id}:${row.ref.version}` === key).body.label = label;
+      input.display ||= {}; input.display.refs ||= {};
+      if (fragment !== undefined) input.display.refs[key] = {...input.display.refs[key],label_html:fragment};
+      else if (input.display.refs[key]) delete input.display.refs[key].label_html;
+    };
+    putLabel(node,entry.label,entry.fragment);
+    if (entry.name === 'prepared') input.projection.summary.scope.target_refs = [{collection:node.item_ref.collection,id:node.item_ref.id}];
+    if (entry.collision) {
+      const other = input.projection.nodes.find(row => row.id !== node.id);
+      if (entry.name === 'prefix-collision') {
+        other.kind = 'external_result';
+        input.projection.records.find(row => row.ref.id === other.item_ref.id).body.kind = 'external_result';
+      }
+      putLabel(other,entry.collision,entry.name === 'prefix-collision' ? `Supplier criterion: ${math}` : undefined);
+    }
+    const saved = JSON.stringify(input.projection), rendered = renderProjection(Buffer.from(JSON.stringify(input)));
+    const scan = scanHtml(rendered.html), problems = [];
+    const group = scan.elements.find(row => row.tag === 'g' && row.attrs['data-node-id'] === node.id);
+    const box = group.children.find(row => row.tag === 'text' && row.attrs.class === 'proof-node-label');
+    const link = scan.elements.find(row => row.tag === 'a' && row.attrs['data-reader-node'] === node.id);
+    const linkHtml = rendered.html.slice(link.start,link.closeEnd);
+    if (textOf(scan,box) !== entry.expected) problems.push(`SVG text was ${textOf(scan,box)}`);
+    if (group.attrs['data-node-label'] !== entry.label || box.attrs['data-node-label'] !== entry.label
+        || !group.attrs['aria-label'].startsWith(entry.label + '.') || !textOf(scan,group.children.find(row => row.tag === 'title')).startsWith(entry.label)) problems.push('canonical full identity lost');
+    if (!linkHtml.includes('<math') && entry.fragment?.includes('<math')) problems.push('Results lost prepared math');
+    if (entry.name === 'plain-unsafe' && (linkHtml.includes('<script>') || !linkHtml.includes('&lt;script&gt;'))) problems.push('Results treated plain text as HTML');
+    if (JSON.stringify(input.projection) !== saved) problems.push('saved projection mutated');
+    const reject = (element,body,label,diagnostic) => {
+      const changed = rendered.html.slice(0,element.openEnd) + body + rendered.html.slice(element.closeStart);
+      const receipt = representationReceipt(rendered.model,scanHtml(changed));
+      if (receipt.status !== 'fail' || (diagnostic && !receipt.diagnostics.includes(diagnostic))) problems.push(`${label} mutation passed`);
+    };
+    if (entry.name === 'prepared') {
+      const strong = link.children.find(row => row.tag === 'strong');
+      reject(strong,'Wrong result','Results prose');
+      reject(strong,rendered.html.slice(strong.openEnd,strong.closeStart).replace('<mi>V</mi>','<mi>W</mi>'),'Results formula');
+      const other = scan.elements.find(row => row.tag === 'a' && row.attrs['data-reader-node'] && row.attrs['data-reader-node'] !== node.id);
+      const destination = rendered.html.slice(link.start,link.openEnd)
+        .replace(link.attrs.href,other.attrs.href).replace(link.attrs['data-reader-open'],other.attrs['data-reader-open']).replace(`data-reader-node="${node.id}"`,`data-reader-node="${other.attrs['data-reader-node']}"`);
+      const redirected = rendered.html.slice(0,link.start) + destination + rendered.html.slice(link.openEnd);
+      if (representationReceipt(rendered.model,scanHtml(redirected)).status !== 'fail') problems.push('Results valid-node redirect passed');
+      const scope = scan.elements.find(row => row.attrs['data-proof-scope-target'] === `items:${node.item_ref.id}`);
+      const scopeBody = rendered.html.slice(scope.openEnd,scope.closeStart);
+      const changedScope = scopeBody.replace('<mi>V</mi>','<mn>V</mn>');
+      if (changedScope === scopeBody) problems.push('scope MathML mutation target missing');
+      else reject(scope,changedScope,'scope MathML structure',
+        'the visible audit scope, exclusions or completion text differs from the saved summary');
+      const usedBy = scan.elements.find(row => row.tag === 'details' && row.parent?.attrs['data-proof-detail'] === node.detail_key
+        && row.children.some(child => child.tag === 'summary' && textOf(scan,child).startsWith('Used by')));
+      const usedByLink = usedBy?.children.find(row => row.tag === 'ul')?.children[0]?.children.find(row => row.tag === 'a');
+      if (!usedByLink) problems.push('Used by mutation target missing');
+      else {
+        const original = rendered.html.slice(usedBy.openEnd,usedBy.closeStart);
+        const altered = original.replace(usedByLink.attrs.href,other.attrs.href)
+          .replace(`data-jump-detail="${usedByLink.attrs['data-jump-detail']}"`,`data-jump-detail="${other.attrs['data-reader-open']}"`);
+        if (altered === original) problems.push('Used by destination mutation was unchanged');
+        else reject(usedBy,altered,'Used by valid destination',
+          'outgoing relationship labels or destinations differ from the saved connections');
+      }
+    } else if (entry.label.includes(': ') && entry.expected === entry.label) {
+      reject(box,entry.label.slice(0,entry.label.indexOf(': ')),'ineligible SVG abbreviation');
+    }
+    results.push({check:`labels:${entry.name}`,ok:!problems.length,problems});
   }
 }
 
@@ -361,6 +466,7 @@ export function main() {
     checkReader(results);
     checkReaderClutter(results);
     checkReportStates(results);
+    checkPreparedLabels(results);
     checkScientificRecords(results);
   } finally {
     rmSync(workdir, { recursive: true, force: true });

@@ -50,19 +50,67 @@ class SkillStructureTests(unittest.TestCase):
                 self.assertTrue((REFERENCES / name).is_file(), name)
 
     def test_routine_instructions_and_generated_shape_do_not_exceed_selected_baseline(self):
-        # Existing entrypoint included conservatively, even when a delegated worker
-        # receives only its brief. Actual packets/scaffolds are measured separately.
+        historical_entry = 1130
+        historical_shared_manuals = {
+            "mathematical-checking.md": 1556,
+            "evidence-and-verdicts.md": 2035,
+        }
+        historical_manuals = {
+            "primary-checker.md": 232,
+            "independent-checker.md": 440,
+            **historical_shared_manuals,
+        }
+        entry_limit = 1357
+        # Each profile has a fixed ceiling and a v3.3.5 unbound guide count.
+        profiles = (
+            ("Primary ordinary", "primary", False, 5038, 718),
+            ("Primary composition", "primary", True, 5245, 925),
+            ("Independent", "independent", False, 5292, 693),
+        )
+
         entry = (SKILL_ROOT / "SKILL.md").read_text(encoding="utf-8")
-        # Reviewed 3.3.5 readsets, reduced from 5913/6084 by consolidating repetition.
-        # Retain the scientific and response contracts added since the 3.0.11 baseline;
-        # keep all assigned references in the measurement and allow no growth margin.
-        limits = {"primary": 5671, "independent": 5854}
-        for mode, limit in limits.items():
-            materials = [entry, *( (REFERENCES / name).read_text(encoding="utf-8")
-                                  for name in ROLE_REFERENCES[mode]),
-                         json.dumps(worker_guidance(mode), indent=2)]
-            words = sum(len(material.split()) for material in materials)
-            self.assertLessEqual(words, limit, (mode, words, limit))
+        entry_count = len(entry.split())
+        report_lines = [
+            "Instruction length in whitespace-delimited units (deltas from v3.3.5)",
+            f"Coordinator entry | {entry_count:,} / {entry_limit:,} ceiling | "
+            f"v3.3.5 {historical_entry:,} | SKILL.md {entry_count:,} ({entry_count - historical_entry:+,})",
+        ]
+        overruns = []
+        if entry_count > entry_limit:
+            overruns.append(f"Coordinator entry (+{entry_count - entry_limit:,})")
+
+        historical_shared_count = sum(historical_shared_manuals.values())
+        for label, mode, composition, limit, historical_guide_count in profiles:
+            guide = worker_guidance(mode, composition=composition)
+            guide_count = len(json.dumps(guide, indent=2).split())
+            count = guide_count
+            components = []
+            for name in ROLE_REFERENCES[mode]:
+                manual_count = len((REFERENCES / name).read_text(encoding="utf-8").split())
+                count += manual_count
+                historical_count = historical_manuals.get(name)
+                change = "new" if historical_count is None else f"{manual_count - historical_count:+,}"
+                components.append(f"{name} {manual_count:,} ({change})")
+            components.append(f"guide {guide_count:,} ({guide_count - historical_guide_count:+,})")
+
+            historical_worker_count = (
+                historical_shared_count + historical_manuals[f"{mode}-checker.md"] + historical_guide_count
+            )
+            report_lines.append(
+                f"{label} | {count:,} / {limit:,} ceiling | v3.3.5 {historical_worker_count:,} "
+                f"({count - historical_worker_count:+,}) | with entry {entry_count + count:,} "
+                f"(v3.3.5 {historical_entry + historical_worker_count:,}) | {', '.join(components)}"
+            )
+            if count > limit:
+                overruns.append(f"{label} (+{count - limit:,})")
+
+        report_lines.append(
+            "Excluded material includes packets, response scaffolds, on-demand references, "
+            "reconciliation and host prompt histories."
+        )
+        report = "\n".join(report_lines)
+        print(report)
+        self.assertFalse(overruns, f"Instruction length exceeded in {', '.join(overruns)}\n{report}")
 
     def test_current_reference_links_resolve(self):
         names = set(sum((list(paths) for paths in ROLE_REFERENCES.values()), [])) | {

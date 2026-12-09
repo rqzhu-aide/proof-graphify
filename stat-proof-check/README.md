@@ -1,8 +1,8 @@
 # Stat Proof Check
 
-[![Version v3.4.16](https://img.shields.io/badge/version-v3.4.16-0ea5e9)](SKILL.md)
+[![Version v3.5.6](https://img.shields.io/badge/version-v3.5.6-0ea5e9)](SKILL.md)
 
-Version `3.4.16` audits a paper's written mathematical arguments. It records exact claims, source evidence, consequential inferences, independent review, findings, and unresolved limits, then delivers an interactive HTML report. This is a scoped, non-formal examination; a successful database check or report build does not certify a theorem.
+Version `3.5.6` audits a paper's written mathematical arguments. It records exact claims, source evidence, consequential inferences, independent review, findings, and unresolved limits, then delivers an interactive HTML report. This is a scoped, non-formal examination; a successful database check or report build does not certify a theorem.
 
 ## Use
 
@@ -34,7 +34,21 @@ Keep the database and frozen artifacts for continuation. Report what was examine
 
 ## Runtime and compatibility
 
-This package bundles `paper_core` version `3.3.18` and runs independently of Graphify and the source checkout. Shared Python 3.10+ runs the helpers; Node.js produces the HTML report. Optional offline LaTeX conversion uses shared `latex2mathml`. Install missing dependencies globally or user-wide.
+This package bundles `paper_core` version `3.5.6` and runs independently of Graphify and the source checkout. Shared Python 3.10+ runs the helpers; Node.js produces the HTML report. Optional offline LaTeX conversion uses shared `latex2mathml`. Install missing dependencies globally or user-wide.
+
+Version 3.5.3 clarifies how independent reviewers report exposure to a proposed argument, distinguish unread material from an examined proof gap, and request new evidence for an assigned proof route.
+
+Version 3.5.2 bundles paper core 3.3.23. A working report and its delivery summary can display the same note identifying unexamined material. Undispatched review packets can be regenerated for just the tasks whose source notes were corrected.
+
+Version 3.5.1 makes clicks select the closest visible dependency arrow and supports theorem searches qualified by supplement. The examination guidance clarifies that support must establish the obligation at its stated strength and scale under its stated conditions.
+
+Version 3.5.0 gives the statement, proof idea, and assessment their own sections on each result card and shows material limitations with the findings. New audits preserve the printed claim when the proof establishes a materially different claim. This release bundles paper core 3.3.22.
+
+Version 3.4.19 bundles paper core 3.3.22. Working reports distinguish completed examinations from manuscript coverage. Assessment cards name the material each rating concerns. Pending reviewer assignments reuse corrected source notes.
+
+Version 3.4.18 bundles paper core 3.3.21. Search recognizes saved supplementary result names and alternate theorem names.
+
+Version 3.4.17 bundles paper core 3.3.20, renders mathematical result labels, improves named-result search, and simplifies repeated card material while keeping findings and qualifications visible. Delivery distinguishes registered examination completion. No source pass or review work is added.
 
 Version 3.4.16 makes Findings a distinct keyboard-accessible control and clarifies consequence-based severity, source-reading uncertainty, neutral source fields, targeted recovery and task mapping. These changes reuse existing examinations and add no review pass or repeated check. The paper core version remains 3.3.18.
 

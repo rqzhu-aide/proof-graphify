@@ -30,7 +30,7 @@ Readable local drafts are sufficient. When structured returns are convenient, th
       "local_id": "lemma1",
       "kind": "lemma",
       "label": "Lemma 1",
-      "statement": "The exact statement, including hypotheses or named assumption references.",
+      "statement": "If \\(0\\leq x_0\\leq1\\) and \\(x_{n+1}=(1+x_n)/2\\) for every \\(n\\geq0\\), then \\(x_n\\to1\\).",
       "source": {"document": "paper.tex", "locator": "Lemma 1, lines 5-7"},
       "unit": {
         "statement_anchors": ["anc_lemma1"],
@@ -38,7 +38,7 @@ Readable local drafts are sufficient. When structured returns are convenient, th
         "source_matched": true,
         "proof_complete": true,
         "source_note": "The examiner compared these captured statement and proof passages.",
-        "proof_idea": "The source first bounds the sequence by induction. Together with monotonicity, this bound gives convergence."
+        "proof_idea": "The recursion gives \\(1-x_{n+1}=(1-x_n)/2\\). The gap to one halves at each step, so it tends to zero."
       }
     }
   ],
@@ -46,9 +46,9 @@ Readable local drafts are sufficient. When structured returns are convenient, th
   "examinations": [
     {
       "target": "lemma1",
-      "outcome": "inconclusive",
+      "outcome": "supported",
       "extent": "whole_unit",
-      "reasoning": "The actual examination and the specific unresolved inference."
+      "reasoning": "Iterating the gap identity gives \\(1-x_n=2^{-n}(1-x_0)\\), which tends to zero for every allowed initial value."
     }
   ]
 }
@@ -61,7 +61,7 @@ Optional `unit.proof_idea` follows the [source-argument explanation contract](gr
 A connection runs from supplier to consuming claim. For items in the same draft:
 
 ~~~json
-{"from":"lemma1","to":"theorem2","reason":"The proof applies Lemma 1 at the fixed parameter.","needed_form":{"form":"transcription","text":"The exact consequence used here."}}
+{"from":"lemma1","to":"theorem2","reason":"At the fixed parameter, Lemma 1 bounds the estimation error term $R_n(\\theta_0)$, so it vanishes after $\\sqrt{n}$ scaling.","needed_form":{"form":"transcription","text":"At fixed $\\theta_0$, $\\lvert R_n(\\theta_0)\\rvert\\le C/n$ with $C$ independent of $n$."}}
 ~~~
 
 References can also be `{"namespace":"section-b","local_id":"equation12"}` or an existing `{"collection":"items","id":"itm_known"}`. Workers need not coordinate names across drafts: identical source-backed items with different local names can still merge. A missing referenced return remains an unresolved reference alongside the usable work.

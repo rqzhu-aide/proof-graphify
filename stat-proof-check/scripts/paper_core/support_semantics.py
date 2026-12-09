@@ -17,6 +17,7 @@ class SupportClosure:
         self.snap = derivation.snap
         self.rules = {}
         self.values = {}
+        self.local_examinations = {}
         self._scopes = {}
 
     def ancestry(self, scope_id):
@@ -60,11 +61,13 @@ class SupportClosure:
     def statement_key(self, ref, scope_id):
         return ("statement", ref["collection"], ref["id"], scope_id)
 
-    def _local(self, target, kinds):
-        states = [self.d._obligation_supported(target, kind) for kind in kinds]
-        if "defect" in states:
+    def _local(self, target, kinds, *, key=None):
+        examinations = {kind: self.d._obligation_supported(target, kind) for kind in kinds}
+        if key is not None:
+            self.local_examinations[key] = examinations
+        if "defect" in examinations.values():
             return "unavailable"
-        return "available" if all(s == "supported" for s in states) else "conditional"
+        return "available" if all(s == "supported" for s in examinations.values()) else "conditional"
 
     def _statement_rules(self, key):
         _, collection, ident, scope_id = key[:4]
@@ -90,7 +93,7 @@ class SupportClosure:
         if not self.d.exact_target_current(ref):
             return [("conditional", ())]
         if kind == "external_result":
-            return [(self._local(ref, ["external_source"]), ())]
+            return [(self._local(ref, ["external_source"], key=key), ())]
         from .contract import INTERMEDIATE_KINDS
         if self.d.local_basis is not None and (collection == "parts" or kind in INTERMEDIATE_KINDS):
             # A concern about the shared result itself applies to every use.
@@ -166,7 +169,7 @@ class SupportClosure:
             discharges = group.body["discharges"] if self._local(_ref(group), ["scope_discharge"]) == "available" else ()
             if not self.admissible(group.body["scope_id"], body["scope_id"], discharges):
                 return [("unavailable", ())]
-            return [(self._local(_ref(record), ["composition"]), (("group", group.id),))]
+            return [(self._local(_ref(record), ["composition"], key=key), (("group", group.id),))]
         if kind == "group":
             required = ["derivation"]
             if body["kind"] == "cases":
@@ -182,7 +185,7 @@ class SupportClosure:
                 used_scopes = {self.snap.application(use).get("scope_id") or body["scope_id"] for use in uses}
                 if not set(body["case_scope_ids"]) <= used_scopes:
                     return [("conditional", ())]
-            return [(self._local(_ref(record), required), tuple(("use", use.id) for use in uses))]
+            return [(self._local(_ref(record), required, key=key), tuple(("use", use.id) for use in uses))]
         app = self.snap.application(record)
         group = self.snap.live("groups", app.get("group_id"))
         if app.get("state") != "registered" or group is None:
@@ -194,7 +197,7 @@ class SupportClosure:
             return [("unavailable", ())]
         supplier_key = self.statement_key(body["from"], active_scope)
         supplier = self.snap.get(body["from"])
-        local_status = self._local(_ref(record), ["application"])
+        local_status = self._local(_ref(record), ["application"], key=key)
         if body.get("type") == "definition" and supplier is not None \
                 and supplier.collection == "items" and supplier.body.get("kind") == "definition":
             supplier_key += ("definition_context",)
@@ -263,7 +266,7 @@ class SupportClosure:
         self.solve([key])
         return self.values[key]
 
-    def explain(self, key, *, limit=8):
+    def explain(self, key, *, limit=8, with_local_examinations=False):
         """Trace one blocking requirement through the already derived support rules.
 
         This is a bounded explanation, never a second support evaluator. Alternative
@@ -322,6 +325,8 @@ class SupportClosure:
                 current = dependencies[0]
                 continue
             if any(local != "available" for local, _ in rules):
+                if with_local_examinations:
+                    detail["local_examinations"] = self.local_examinations.get(current, {})
                 return dict(detail, code="local_examination_unresolved",
                             message="A required local examination is missing, stale, inconclusive, or records a defect; inspect its exact outcome.")
             dependencies = [dep for _, deps in rules for dep in deps if self.values[dep] != "available"]

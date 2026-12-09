@@ -361,7 +361,7 @@ class ProjectionRenderTests(unittest.TestCase):
         _, plain = self.render()
         self.assertIn('data-proof-fidelity="unreviewed"', plain)
         self.assertIn("Not yet compared with the source", plain)
-        self.assertIn("This map explains the written argument; it does not verify the proofs", plain)
+        self.assertIn("does not verify proofs", plain)
         self.assertNotIn("Mathematical validity is not assessed", plain)
 
         prepared = records.prepare_records(reviewed_with_claim_edit(self.data), FIXTURE.parent)

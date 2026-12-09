@@ -26,6 +26,27 @@ class DeliveryBriefTests(unittest.TestCase):
         message = publish._delivery_message(brief, output='report.html', summary_path='summary.json')
         self.assertEqual(2, message.count(prose))
 
+    def test_message_completion_is_limited_to_registered_examinations(self):
+        for complete in (True, False, None, "absent"):
+            with self.subTest(complete=complete):
+                brief = {"kind": "release"}
+                if complete != "absent":
+                    brief["process_complete"] = complete
+                if complete in (True, False):
+                    brief["progress"] = {"required_obligations": 7,
+                                         "completed_current_obligations": 7 if complete else 3}
+                message = publish._delivery_message(brief, output="report.html", summary_path="summary.json")
+                if complete is True:
+                    self.assertIn("All 7 registered examinations are complete.", message)
+                    self.assertIn("Completion of registered examinations does not establish that every statement is supported.", message)
+                elif complete is False:
+                    self.assertIn("3 of 7 registered examinations are complete.", message)
+                    self.assertNotIn("does not establish that every statement is supported", message)
+                else:
+                    self.assertIn("Registered examination counts are unavailable.", message)
+                self.assertNotIn("Examination complete.", message)
+                self.assertNotIn("Examination remains incomplete.", message)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
@@ -72,8 +93,8 @@ class DeliveryBriefTests(unittest.TestCase):
         self.assertNotIn("delivery_message", result)
         self.assertEqual(expected, result["receipt"]["delivery_brief"])
         message = result["receipt"]["delivery_message"]
-        self.assertEqual(publish._delivery_message(expected, output=output,
-            summary_path=bundle / finalization.SUMMARY_NAME), message)
+        self.assertEqual(publish._delivery_message(expected, output=output.resolve(),
+            summary_path=bundle.resolve() / finalization.SUMMARY_NAME), message)
         self.assertIn("[Report]", message)
         self.assertIn("[Frozen summary]", message)
         self.assertNotIn(str(fixture.path), message)
@@ -207,14 +228,14 @@ class DeliveryBriefTests(unittest.TestCase):
                 self.assertIn("<dt>Explicit targets</dt>", text)
                 self.assertIn("No explicit targets recorded", text)
                 if legacy:
-                    self.assertNotIn('data-proof-fact="current_findings"', text)
+                    self.assertNotIn('data-proof-finding-status=', text)
                     self.assertNotIn('data-proof-fact="scope_explanation"', text)
                 else:
                     for status, color in (("severe", "red"), ("moderate", "orange"), ("minor", "yellow"),
                                           ("unresolved", "gray"), ("unrated", "gray")):
                         self.assertIn(f'data-proof-finding-status="{status}"><span class="proof-state-badge s-{color}"', text)
                     for altered in (html.replace(b"2 moderate", b"9 moderate"),
-                                    html.replace(b'data-proof-fact="current_findings"', b'data-removed-fact="current_findings"'),
+                                    html.replace(b'data-proof-findings><summary>', b'data-proof-findings open><summary>'),
                                     html.replace(b'data-proof-finding-status="unresolved"><span class="proof-state-badge s-gray"',
                                                  b'data-proof-finding-status="unresolved"><span class="proof-state-badge s-green"')):
                         self.assertEqual("fail", publish.mechanical_acceptance(
@@ -322,6 +343,7 @@ class DeliveryBriefTests(unittest.TestCase):
         snapshot, frozen = finalization.load_finalization(bundle)
         brief = publish._delivery_brief(snapshot, frozen)
         brief.update(kind="working", process_complete=False, representation_settled=False,
+            progress={"required_obligations": 9, "completed_current_obligations": 8},
             review_display={"status": "unresolved"},
             independent_review={"state": "disputed", "explanation": "Independent review remains disputed; text-only evidence.",
                                 "qualification_limitations": ["Saved qualification"]},
@@ -337,7 +359,7 @@ class DeliveryBriefTests(unittest.TestCase):
             unknown=sample, historical_count=7)
         before = copy.deepcopy(brief)
         message = publish._delivery_message(brief, output="report.html", summary_path="summary.json")
-        for expected in ("working audit report", "Examination remains incomplete",
+        for expected in ("working audit report", "8 of 9 registered examinations are complete.",
                          "Current assessment: unresolved",
                          "Representation remains unsettled", "Independent review remains disputed; text-only evidence",
                          "Independent-review qualifications", "Audit exclusions", "Prior overview scope",
@@ -351,8 +373,11 @@ class DeliveryBriefTests(unittest.TestCase):
         self.assertNotIn("Saved example", message)
         self.assertEqual(before, brief)
         brief["process_complete"] = True
-        self.assertIn("does not establish completion of the promised audit scope", publish._delivery_message(
-            brief, output="report.html", summary_path="summary.json"))
+        brief["progress"]["completed_current_obligations"] = 9
+        complete_message = publish._delivery_message(brief, output="report.html", summary_path="summary.json")
+        self.assertIn("All 9 registered examinations are complete.", complete_message)
+        self.assertIn("Completion of the requested focus is unconfirmed.", complete_message)
+        self.assertNotIn("Whole-paper coverage", complete_message)
 
     def test_message_preserves_full_scope_math_and_escapes_artifact_paths(self):
         _, bundle = self.freeze(mode="full", targets=[])
@@ -466,7 +491,7 @@ class DeliveryBriefTests(unittest.TestCase):
                 self.assertIn(expected, text)
                 self.assertEqual("pass", receipt["python_acceptance"]["status"])
                 self.assertIn("Completion of the examination does not establish that every statement is supported.", text)
-                self.assertIn("This working report does not establish completion of the promised audit scope.", text)
+                self.assertIn("Completion of the requested focus is unconfirmed.", text)
                 if not legacy:
                     self.assertIn("Pending, stale or disputed integrations retain initial opinions.", text)
                 # Existing publication acceptance must catch a changed aggregate.

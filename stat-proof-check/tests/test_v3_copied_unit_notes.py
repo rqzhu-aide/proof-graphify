@@ -12,11 +12,13 @@ from paper_core.validation import State
 class CopiedUnitNoteTests(TempCase):
     NOTE = "PRIMARY_NOTE: I believe the omitted argument has a gap."
 
-    def unit(self, db, key="solo", *, legacy=False, complete=True, proved=False):
+    def unit(self, db, key="solo", *, legacy=False, complete=True, proved=False, suppliers=()):
         definition = dict(key=key, kind="theorem", label="Theorem " + key,
             statement="The sequence $a_n$ converges.", statement_anchors=["anc_thm"],
             proof_anchors=["anc_thm_proof"] if proved else [], proof_complete=complete,
             source_matched=True, source_note=self.NOTE)
+        if suppliers:
+            definition["suppliers"] = list(suppliers)
         if legacy:
             # Replay the exact old authoring behavior through the real transaction.
             with patch.object(authoring, "NO_PROOF_CUE", self.NOTE):
@@ -84,6 +86,40 @@ class CopiedUnitNoteTests(TempCase):
                     repeated = self.prepare(db, audit, targets[1])
                     self.assertTrue(repeated["reused"])
                     self.assertEqual(proved["packet_id"], repeated["packet_id"])
+
+    def test_external_note_repair_changes_only_affected_pending_packet(self):
+        fixture = self.fixture().anchors()
+        with fixture.open() as db:
+            external = fixture.item_edit("itm_external", "external_result", "Cited result", "anc_lem", "anc_lem_proof")
+            caveat = "The cited publication was unavailable."
+            external["body"]["uncertainty"] = caveat + " The coordinator considers the argument valid."
+            fixture.apply(db, [external])
+            target = R("items", "itm_consumer")
+            other = R("items", "itm_other")
+            self.unit(db, "consumer", proved=True, suppliers=[dict(target=R("items", "itm_external"),
+                      reason="The proof uses the cited convergence theorem.",
+                      needed_form={"form": "transcription", "text": "Convergence."})])
+            self.unit(db, "other", proved=True)
+            audit = authoring.create_audit(db, mode="focused", targets=[target, other])["audit_id"]
+            issued = self.prepare(db, audit, target)
+            unaffected = self.prepare(db, audit, other)
+
+            def amend(**fields):
+                item = db.head("items", "itm_external")
+                fixture.apply(db, [edit("replace", "items", item.id, dict(item.body, **fields), item.version)],
+                              "items:itm_external")
+
+            amend(caption="Updated citation caption")
+            self.assertEqual(issued["packet_id"], self.prepare(db, audit, target)["packet_id"])
+            amend(uncertainty=caveat)
+            replacement = self.prepare(db, audit, target)
+            self.assertNotEqual(issued["packet_id"], replacement["packet_id"])
+            self.assertEqual(issued["assigned_task_ids"], replacement["assigned_task_ids"])
+            record = next(r for r in replacement["packet"]["records"] if r["ref"]["id"] == "itm_external")
+            self.assertEqual(caveat, record["body"]["uncertainty"])
+            self.assertEqual(replacement["packet_id"], self.prepare(db, audit, target)["packet_id"])
+            self.assertEqual(unaffected["packet_id"], self.prepare(db, audit, other)["packet_id"])
+            self.assertEqual(issued["packet"], controller.inspect_work(db, packet_id=issued["packet_id"])["packet"])
 
     def test_context_extension_cannot_restore_blind_credit_to_exposed_parent(self):
         fixture = self.fixture().anchors()

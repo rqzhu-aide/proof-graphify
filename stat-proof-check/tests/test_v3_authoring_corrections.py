@@ -1,25 +1,89 @@
 """Local authoring corrections preserve identity, history, and scientific freshness."""
 from copy import deepcopy
+from unittest.mock import patch
 
 from support import R, TempCase, edit
 from paper_core import acceptance, assessment, assistance, authoring, contract, packets
+from paper_core.canonical import digest
 from paper_core.errors import ConflictError, InvalidRequest
 from paper_core.semantics import exact_statement
 
 
 class AuthoringCorrectionTests(TempCase):
-    def authored(self, *, written=True, name="paper"):
+    @staticmethod
+    def unit_definition(written=True):
+        return {
+            "key": "claim", "kind": "lemma", "label": "Lemma 1",
+            "statement": "For every x, the displayed lower bound is nonpositive.",
+            "statement_anchors": ["anc_lem"],
+            "proof_anchors": ["anc_lem_proof"] if written else [],
+            "proof_complete": written, "source_matched": True,
+            "source_note": "Located source statement and proof." if written else "The proof is unavailable.",
+            "aliases": ["source lemma"]}
+
+    @staticmethod
+    def legacy_statement_writer(request_kind, request):
+        # Commit the old statement form and original input digest through normal acceptance.
+        request_digest = digest(request)
+
+        def save(db, *, edits, **kwargs):
+            for entry in edits:
+                if entry["collection"] == "items":
+                    entry["body"]["statement"]["form"] = "verbatim"
+            kwargs.update(request_id=f"req_{request_kind}_{request_digest[:32]}", request_digest=request_digest)
+            return acceptance.accept(db, edits=edits, **kwargs)
+
+        return patch.object(authoring, "accept", side_effect=save)
+
+    def authored(self, *, written=True, name="paper", legacy=False):
         fixture = self.fixture(name).anchors()
+        definition = self.unit_definition(written)
         with fixture.open() as db:
-            authoring.create_unit(db, {
-                "key": "claim", "kind": "lemma", "label": "Lemma 1",
-                "statement": "For every x, the displayed lower bound is nonpositive.",
-                "statement_anchors": ["anc_lem"],
-                "proof_anchors": ["anc_lem_proof"] if written else [],
-                "proof_complete": written, "source_matched": True,
-                "source_note": "Located source statement and proof." if written else "The proof is unavailable.",
-                "aliases": ["source lemma"]})
+            if legacy:
+                with self.legacy_statement_writer("unit", definition):
+                    authoring.create_unit(db, definition)
+            else:
+                authoring.create_unit(db, definition)
         return fixture
+
+    def test_direct_strings_transcribe_and_legacy_creations_reuse_receipts(self):
+        fixture = self.fixture().anchors()
+        text = r"For every $n$, $a_n \le 1$."
+        definitions = (
+            (authoring.create_unit, "unit", dict(self.unit_definition(), statement=text)),
+            (authoring.create_record, "record", {
+                "key": "setup", "kind": "assumption", "label": "Assumption 1", "statement": text,
+                "statement_anchors": ["anc_lem"], "source_matched": True, "source_note": "Located source statement."}),
+        )
+        with fixture.open() as db:
+            anchor = db.head("anchors", "anc_lem")
+            for writer, request_kind, definition in definitions:
+                with self.subTest(writer=writer.__name__):
+                    with self.legacy_statement_writer(request_kind, definition):
+                        committed = writer(db, definition)
+                    saved = db.head("items", committed["unit"]["item"])
+                    revision = db.max_revision()
+                    replay = writer(db, definition)
+                    self.assertEqual(dict(committed, reused=True), replay)
+                    self.assertEqual(revision, db.max_revision())
+                    self.assertEqual(saved.body, db.head("items", saved.id).body)
+                    self.assertEqual({"form": "verbatim", "text": text}, exact_statement(db, saved.ref))
+
+                    fresh_definition = dict(definition, key=definition["key"] + "_fresh")
+                    if request_kind == "unit":
+                        supplied_form = {"form": "verbatim", "text": text}
+                        fresh_definition["suppliers"] = [
+                            {"target": saved.ref, "reason": "Applies the stated bound.", "needed_form": supplied_form}]
+                    fresh = writer(db, fresh_definition)
+                    item = db.head("items", fresh["unit"]["item"])
+                    statement = {"form": "transcription", "text": text}
+                    self.assertEqual(statement, item.body["statement"])
+                    self.assertEqual(statement, exact_statement(db, item.ref))
+                    self.assertEqual(item.pinned, db.head("target_specs", fresh["unit"]["target_spec"]).body["statement_ref"])
+                    if request_kind == "unit":
+                        application = db.head("application_details", "use_claim_fresh_1")
+                        self.assertEqual(supplied_form, application.body["needed_form"])
+            self.assertEqual(anchor.body, db.head("anchors", anchor.id).body)
 
     def test_current_template_preserves_optional_body_and_named_create(self):
         fixture = self.authored()
@@ -40,6 +104,7 @@ class AuthoringCorrectionTests(TempCase):
             receipt = acceptance.apply_batch(db, result["template"])
             self.assertEqual(3, receipt["changed"][0]["version"])
             self.assertEqual(body, db.version("items", item.id, 2).body)
+            self.assertEqual("verbatim", db.head("items", item.id).body["statement"]["form"])
             self.assertEqual(body["proof_idea"], db.head("items", item.id).body["proof_idea"])
             # A shared use ID absent only from application_details remains a create.
             fixture.apply(db, [edit("create", "uses", "use_claim", {
@@ -158,7 +223,7 @@ class AuthoringCorrectionTests(TempCase):
             self.assertEqual(revision, db.max_revision())
 
     def test_paired_correction_updates_exact_text_without_inheriting_math_or_fidelity(self):
-        fixture = self.authored()
+        fixture = self.authored(legacy=True)
         with fixture.open() as db:
             audit = authoring.create_audit(db, mode="focused", targets=[R("items", "itm_claim")])["audit_id"]
             check = fixture.check_edit("chk_claim", R("arguments", "arg_claim"), "composition",
@@ -182,13 +247,15 @@ class AuthoringCorrectionTests(TempCase):
             item = db.head("items", "itm_claim")
             spec = db.head("target_specs", "tgt_claim")
             self.assertEqual(item.body["statement"], exact_statement(db, item.ref))
-            self.assertEqual("verbatim", item.body["statement"]["form"])
+            self.assertEqual({"form": "transcription", "text": "For every x, the displayed lower bound is nonnegative."},
+                             item.body["statement"])
             self.assertEqual(item.pinned, spec.body["statement_ref"])
             self.assertEqual(["anc_thm"], spec.body["evidence_refs"])
             self.assertIsNone(spec.body["fidelity_ref"])
             self.assertIn({"role": "proof", "anchor_id": "anc_lem_proof"}, item.body["passages"])
             self.assertEqual(["source lemma"], item.body["aliases"])
-            self.assertIn("nonpositive", db.version("items", item.id, 1).body["statement"]["text"])
+            self.assertEqual({"form": "verbatim", "text": self.unit_definition()["statement"]},
+                             db.version("items", item.id, 1).body["statement"])
             for collection, saved in before.items():
                 self.assertEqual(saved, [(r.pinned, r.body) for r in db.heads(collection)], collection)
             assessed = assessment.derive_assessment(db, audit_id=audit)
@@ -199,7 +266,7 @@ class AuthoringCorrectionTests(TempCase):
             self.assertFalse(any(o["satisfied"] for o in fidelity))
 
     def test_statement_only_correction_is_idempotent_and_noop_preserves_fidelity(self):
-        fixture = self.authored(written=False)
+        fixture = self.authored(written=False, legacy=True)
         with fixture.open() as db:
             spec = db.head("target_specs", "tgt_claim")
             body = deepcopy(spec.body)
@@ -213,6 +280,7 @@ class AuthoringCorrectionTests(TempCase):
             self.assertIsNone(noop["receipt"])
             self.assertEqual(revision, db.max_revision())
             self.assertEqual(body, db.head("target_specs", spec.id).body)
+            self.assertEqual("verbatim", db.head("items", original.id).body["statement"]["form"])
             correction = {"statement": "The corrected exact statement with its original hypotheses."}
             result = authoring.correct_claim(db, original.id, original.version, correction)
             revision = db.max_revision()
@@ -234,8 +302,27 @@ class AuthoringCorrectionTests(TempCase):
             self.assertEqual(revision, db.max_revision())
             self.assertEqual(body, db.head("items", item.id).body)
 
+    def test_replay_preserves_a_committed_legacy_verbatim_correction(self):
+        fixture = self.authored(legacy=True)
+        with fixture.open() as db:
+            legacy = db.head("items", "itm_claim")
+            authoring.correct_claim(db, legacy.id, legacy.version, {"statement_anchors": ["anc_thm"]})
+            original = db.head("items", "itm_claim")
+            self.assertEqual(legacy.body["statement"], original.body["statement"])
+            correction = {"statement": r"For every $n$, $a_n \le 1$."}
+            request = {"item_id": original.id, "expected_version": original.version, "correction": correction}
+            with self.legacy_statement_writer("claim", request):
+                committed = authoring.correct_claim(db, **request)
+            saved = db.head("items", original.id)
+            revision = db.max_revision()
+            replay = authoring.correct_claim(db, **request)
+            self.assertEqual(dict(committed, reused=True), replay)
+            self.assertEqual(revision, db.max_revision())
+            self.assertEqual(saved.body, db.head("items", original.id).body)
+            self.assertEqual({"form": "verbatim", "text": correction["statement"]}, exact_statement(db, saved.ref))
+
     def test_prior_generic_text_edit_syncs_direct_spec_without_rewriting_item_or_fidelity(self):
-        fixture = self.authored()
+        fixture = self.authored(legacy=True)
         with fixture.open() as db:
             audit = authoring.create_audit(db, mode="focused", targets=[R("items", "itm_claim")])["audit_id"]
             spec = db.head("target_specs", "tgt_claim")
@@ -265,17 +352,12 @@ class AuthoringCorrectionTests(TempCase):
         fixture = self.authored()
         with fixture.open() as db:
             item = db.head("items", "itm_claim")
-            body = deepcopy(item.body)
-            body["statement"]["form"] = "transcription"
+            self.assertEqual("transcription", item.body["statement"]["form"])
             spec = db.head("target_specs", "tgt_claim")
-            spec_body = deepcopy(spec.body)
-            spec_body["statement_ref"]["version"] = 2
-            fixture.apply(db, [edit("replace", "items", item.id, body, item.version),
-                               edit("replace", "target_specs", spec.id, spec_body, spec.version)])
-            corrected = authoring.correct_claim(db, item.id, 2, {"statement_anchors": ["anc_thm"]})
+            corrected = authoring.correct_claim(db, item.id, item.version, {"statement_anchors": ["anc_thm"]})
             self.assertIsNotNone(corrected["receipt"])
             current = db.head("items", item.id)
-            self.assertEqual(body["statement"], current.body["statement"])
+            self.assertEqual(item.body["statement"], current.body["statement"])
             # A prior generic passage edit may already have fixed the item, but
             # its paired exact source selection still needs the requested edit.
             changed = deepcopy(current.body)

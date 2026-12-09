@@ -8,7 +8,12 @@ import { scanHtml, textOf, decodeEntities, descendants } from './html_scan.mjs';
 import { readerFixture } from './selftest.mjs';
 
 const pin = ref => `${ref.collection}:${ref.id}:${ref.version}`;
-const fixture = () => readerFixture();
+function fixture() {
+  const input = readerFixture();
+  // Each scenario supplies its own capture notes.
+  delete input.display.source_capture_notes;
+  return input;
+}
 const render = input => renderProjection(JSON.stringify(input), {fontStyle:''});
 const evidence = scan => scan.elements.filter(row => Object.hasOwn(row.attrs, 'data-source-evidence'));
 const links = scan => evidence(scan).flatMap(row => [...descendants(row)].filter(child => child.tag === 'a'));

@@ -850,7 +850,7 @@ class _Projector:
         if key[0] == "statement" and self.snap.kind_of({"collection": key[1], "id": key[2]}) \
                 in ("assumption", "definition"):
             return None
-        explanation = self.d.support_closure.explain(key)
+        explanation = self.d.support_closure.explain(key, with_local_examinations=True)
         if explanation is None:
             return None
 
@@ -866,11 +866,50 @@ class _Projector:
         result = {field: explanation[field] for field in ("availability", "code", "message")}
         result["target_ref"] = pin(explanation.get("target"))
         result["path_refs"] = [p for ref in explanation.get("path", []) if (p := pin(ref))]
+        if result["code"] == "local_examination_unresolved":
+            result["message"] = self.reader_local_support_message(
+                explanation["target"], explanation["local_examinations"], result["availability"])
         for field in ("source_scope", "active_scope", "blocking_scope", "group_scope"):
             if field + "_id" in explanation:
                 identity = explanation[field + "_id"]
                 result[field + "_ref"] = pin({"collection": "scopes", "id": identity}) if identity else None
         return result
+
+    def reader_local_support_message(self, target, examinations, availability):
+        fallback = f"Support for this requirement remains {availability}."
+        unresolved = [(kind, support) for kind, support in examinations.items() if support != "supported"]
+        if len(unresolved) != 1:
+            return fallback
+        kind, support = unresolved[0]
+        record = self.snap.get(target)
+        obligation = self.d.obligation_for(target, kind)
+        constituent = self.d.constituents.get(obligation["id"]) if obligation else None
+        if record is None or constituent is None:
+            return fallback
+        adopted = self.d._effective_constituent(constituent)
+        if adopted["state"] != "complete" or adopted["freshness"] != "current" or adopted["disputed"]:
+            return fallback
+        outcome = adopted["outcome"]
+        result = {
+            ("unavailable", "defect", "gap"): "records a gap",
+            ("unavailable", "defect", "refuted"): "records a refutation",
+            ("conditional", "open", "inconclusive"): "remains inconclusive",
+        }.get((availability, support, outcome))
+        if result is None:
+            return fallback
+        for ref in adopted["check_refs"]:
+            check = self.snap.get(ref)
+            if check is None or check.collection != "checks" or check.body["target"] != target \
+                    or check.body["kind"] != kind or check.body["outcome"] != outcome:
+                continue
+            info = self.d.judgment_info(check)
+            if info["state"] == "complete" and info["freshness"] == "current" and not info["superseded"]:
+                subject = {"composition": "proof" if record.body.get("origin") == "source" else "argument",
+                           "derivation": "proof step", "application": "application",
+                           "case_coverage": "case analysis", "scope_discharge": "discharge of assumptions",
+                           "external_source": "external source requirement"}[kind]
+                return f"The examination of this {subject} {result}."
+        return fallback
 
     def item_reader(self, detail, item, statements, intermediates, arguments, member_uses, provenance):
         """Select reader contexts from this snapshot; all prose remains in pinned record bodies."""

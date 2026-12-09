@@ -3295,6 +3295,15 @@
   }
  },
  "display": {
+  "source_capture_notes": [
+   {
+    "source_ref": {"collection": "sources", "id": "src_main", "version": 3},
+    "source_path": null,
+    "locator": {"end_line": 91, "label": "Definition 2.1", "page": 3, "start_line": 88},
+    "description": "The source uses argmin without asserting that it is nonempty.",
+    "anchor_refs": [{"collection": "anchors", "id": "anc_2", "version": 1}]
+   }
+  ],
   "refs": {
    "items:itm_l1:2": {
     "statement_html": "<p>For every <math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\" aria-label=\"LaTeX: \\delta \\in (0,1)\" class=\"math-inline\"><semantics><mrow><mi>δ</mi><mo>∈</mo><mo>(</mo><mn>0</mn><mo>,</mo><mn>1</mn><mo>)</mo></mrow><annotation encoding=\"application/x-tex\">\\delta \\in (0,1)</annotation></semantics></math>, with probability at least <math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\" aria-label=\"LaTeX: 1 - \\delta\" class=\"math-inline\"><semantics><mrow><mn>1</mn><mo>−</mo><mi>δ</mi></mrow><annotation encoding=\"application/x-tex\">1 - \\delta</annotation></semantics></math>, <math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\" aria-label=\"LaTeX: \\sup_{f \\in \\mathcal{F}} |P_n f - P f| \\le C \\sigma \\sqrt{(d + \\log(1/\\delta))/n}\" class=\"math-inline\"><semantics><mrow><munder><mo>sup</mo><mrow><mi>f</mi><mo>∈</mo><mi mathvariant=\"script\">F</mi></mrow></munder><mo stretchy=\"false\">|</mo><msub><mi>P</mi><mi>n</mi></msub><mi>f</mi><mo>−</mo><mi>P</mi><mi>f</mi><mo stretchy=\"false\">|</mo><mo>≤</mo><mi>C</mi><mi>σ</mi><msqrt><mrow><mo>(</mo><mi>d</mi><mo>+</mo><mi>log</mi><mo>(</mo><mn>1</mn><mo>/</mo><mi>δ</mi><mo>)</mo><mo>)</mo><mo>/</mo><mi>n</mi></mrow></msqrt></mrow><annotation encoding=\"application/x-tex\">\\sup_{f \\in \\mathcal{F}} |P_n f - P f| \\le C \\sigma \\sqrt{(d + \\log(1/\\delta))/n}</annotation></semantics></math>.</p>"

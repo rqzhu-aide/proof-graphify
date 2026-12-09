@@ -156,6 +156,10 @@ html:not([data-js]) #proof-detail-empty,html.show-all-details #proof-detail-empt
 .proof-reader-context[open]>summary,.proof-disclosure[open]>summary{margin-bottom:.7em}
 .proof-report-state{margin:.7em 0 1em;max-width:100ch;line-height:1.55}
 .proof-report-state ul{padding-left:1.3em}
+.proof-coverage-limit{white-space:normal;overflow-wrap:anywhere}
+.proof-coverage-limit>strong{display:block}
+.proof-audit .proof-finding-counts{font-weight:500;margin-inline-start:.45em}
+.proof-audit .proof-finding-counts>span{display:inline-block;margin:.16em 0}
 .proof-technical{font-size:.85rem;color:var(--muted)}
 .proof-owner-caption{color:var(--muted)}
 .proof-owner-links{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;margin-top:8px}
@@ -215,6 +219,8 @@ svg:not(.proof-audit) .proof-edge{stroke:var(--arrow)} .proof-uncertain{stroke-d
 :is(#proof-selection,.proof-index) .proof-review{margin:8px 0}.proof-validity-note{font-size:11px;color:var(--text-muted);margin-left:6px}
 .proof-scope{font-size:12px;line-height:1.6;color:var(--text-muted);margin:8px 0}.proof-scope summary{cursor:pointer}.proof-scope p{max-width:76ch}.proof-scope-lead{font-size:13px;line-height:1.6;margin:8px 0;max-width:76ch}.proof-trace-note{font-size:11px;color:var(--text-muted);line-height:1.5;margin:8px 0}
 #focus-id,#focus-tag,#focus-brand,#focus-context,#focus-summary,#relationship-lens-list,#btn-focus-relations{display:none!important}
+html[data-theme="light"] .node-finder[data-context="route-target"]{--proof-finder-tone:var(--security-stroke)}
+html[data-theme="light"] .node-finder .node-finder-result em{color:color-mix(in srgb,var(--proof-finder-tone,var(--frontend-stroke)) 55%,var(--text))}
 .proof-caption{color:var(--text-muted);font-size:12px;line-height:1.6;margin:14px 0 0}.proof-caption p{margin:5px 0}
 ul.proof-legend{padding:0;list-style:none;color:var(--text-muted);margin:12px 0}
 ul.proof-legend>li::before{content:'';display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:6px}
@@ -268,6 +274,12 @@ svg.proof-audit,.proof-reader.proof-audit{--state-orange:#9a3412;--state-yellow:
 .proof-audit .proof-issue-card .proof-reader-context{margin-bottom:0;padding-bottom:0}
 .proof-audit .proof-reader-audit{border:1px solid var(--line-strong);border-radius:12px;padding:14px 16px;margin:1.2em 0;background:var(--panel)}
 .proof-audit .proof-reader-audit>h4{margin:0 0 .6em}
+.proof-audit .proof-reader-finding-scope{list-style:none;margin:.45em 0 0;padding:0;font-size:.88rem;overflow-wrap:anywhere}
+.proof-audit .proof-reader-finding-scope li{margin:.3em 0}
+.proof-audit .proof-reader-finding-scope strong{margin-inline-end:.5em}
+.proof-audit .proof-assessment-scope{font-size:.88rem}
+.proof-audit button[data-proof-card-focus]{min-height:44px;padding:6px 12px;border-color:var(--accent);color:var(--accent);font-weight:600}
+html:not([data-js]) [data-proof-card-focus]{display:none}
 .proof-audit .proof-reader-audit .proof-assessment{border:0;border-radius:0;background:transparent;padding:0;margin:.6em 0}
 .proof-audit .proof-reader-audit .proof-issue-card{border:0;border-top:1px solid var(--line);border-radius:0;background:transparent;padding:.9em 0 0;margin:.9em 0 0}
 .proof-audit .proof-reader-audit .proof-reader-target-assessment{border-top:1px solid var(--line);margin-top:.8em;padding-top:.3em}
@@ -364,13 +376,22 @@ body[data-reader-layout="index"] .diagram-container,body[data-reader-layout="ind
  #proof-selection{padding-inline:12px}
 }
 @media(prefers-reduced-motion:reduce){.proof-reader *,.proof-results *{scroll-behavior:auto!important;transition:none!important}}
+#proof-print-report{display:none}
 @media print{
+ button[data-proof-card-focus]{display:none}
  html[data-theme] body[data-reader-layout],html[data-theme] .proof-reader,html[data-theme] .proof-svg,html[data-theme] svg.proof-audit{color-scheme:light;--bg:#fff;--panel:#fff;--mask:#fff;--text:#111827;--text-muted:#475569;--text-dim:#475569;--text-faint:#475569;--ink:#111827;--muted:#475569;--line:#d5dbe3;--panel-border:#d5dbe3;--line-strong:#9aa5b4;--grid:#e6eaf0;--arrow:#64748b;--state-green:#15803d;--state-red:#b91c1c;--state-gray:#4b5563;--state-amber:#b45309;--state-orange:#9a3412;--state-yellow:#854d0e;--state-green-soft:#dcfce7;--state-red-soft:#fee2e2;--state-gray-soft:#e5e7eb;--state-amber-soft:#fef3c7;--state-orange-soft:#ffedd5;--state-yellow-soft:#fef9c3;--kind-assumption:#2563eb;--kind-definition:#475569;--kind-lemma:#7c3aed;--kind-proposition:#4f46e5;--kind-theorem:#a21caf;--kind-corollary:#0e7490;--kind-external_result:#64748b;--proof-reading-text:#172033;--proof-reading-muted:#475569;--proof-statement-bg:#eff6ff;--proof-statement-accent:#3b82f6;--proof-statement-label:#1e40af;--proof-logic-bg:#f5f3ff;--proof-logic-accent:#8b5cf6;--proof-logic-label:#5b21b6}
  html body[data-reader-layout]{height:auto!important;overflow:visible!important;padding:0!important}
  html body[data-reader-layout]>.container{display:block!important;height:auto!important;max-width:none!important;overflow:visible!important}
  body[data-reader-layout] .container>.header{display:block!important;padding-right:0!important}
  .reader-rail,#proof-search-panel,.proof-back,.proof-focus-node,.proof-check,#proof-detail-empty,#proof-tooltip,#focus-chip,.proof-view-controls,.proof-index-controls{display:none!important}
- [data-reader-article]{display:block!important}
+ html.proof-printing body[data-reader-layout]>.container{display:none!important}
+ html.proof-printing #proof-print-report{display:block;color:#111827;background:white;font:11pt/1.45 Georgia,serif;overflow-wrap:anywhere;padding:0}
+ #proof-print-report :is(h1,h2,h3,h4,h5,h6){break-after:avoid;font-family:system-ui,sans-serif;margin:.8em 0 .25em}
+ #proof-print-report article{display:block;border-top:1px solid #9ca3af;margin-top:1em}
+ #proof-print-report p{margin:.3em 0}
+ #proof-print-report svg{width:100%;height:auto;max-height:65vh;break-inside:avoid}
+ #proof-print-report .proof-excerpt{white-space:pre-wrap;overflow:visible;max-height:none}
+ #proof-print-report :is(.proof-reading-section,.proof-math-scroll,.proof-fragment){overflow:visible;max-height:none}
  .proof-reader{font-size:11px;color:#111}
  html body[data-reader-layout] .diagram-container{height:auto!important;overflow:visible!important}
  body[data-reader-layout] .diagram-container>svg.proof-svg{height:auto!important;max-height:none!important}

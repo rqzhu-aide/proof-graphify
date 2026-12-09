@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from support import R, TempCase, edit
-from paper_core import assistance, controller, stage1
+from paper_core import assistance, controller, packets, stage1, stage2
 from paper_core.assessment import derive_full
 from paper_core.canonical import canonical_bytes
 
@@ -15,6 +15,42 @@ def record(collection, identifier, body, version=1):
 
 
 class DecisionContextTests(TempCase):
+    def prepare_examination(self, db, fixture, item_id):
+        prepared = stage1.prepare_stage(db, audit_id=fixture.audit_id, stage=2,
+            mode="independent", focus=R("items", item_id))
+        self.assertTrue(prepared["prepared"], prepared)
+        return prepared
+
+    def submit_examination(self, db, prepared):
+        response = copy.deepcopy(prepared["scaffold"])
+        response.update(coverage_note="Synthetic complete separate examination.",
+                        exposure_report={"status": "none_known", "note": "Synthetic source-only context."})
+        for row in response["judgments"]:
+            row.update(state="complete", outcome="supported", extent="whole_unit", omissions="",
+                       reasoning="Synthetic complete proof examination.", conditions=[])
+        raw = canonical_bytes(response)
+        envelope = controller.stage_submission_envelope(packet_id=prepared["packet_id"],
+            reviewer="context-test-independent", response_bytes=raw, exposure="source_only",
+            exposure_note="Synthetic separate examination.")
+        submitted = controller.submit_work(db, envelope_bytes=canonical_bytes(envelope), response_bytes=raw)
+        self.assertEqual("accepted", submitted["state"], submitted)
+
+    def argument_candidate(self, prepared, identity):
+        return next(row for row in prepared["coordinator_guidance"]["reconciliation_candidates"]
+                    if row["target"] == R("arguments", identity))
+
+    def finding_edit(self, fixture, suffix, target, refs, **changes):
+        body = {"audit_id": fixture.audit_id, "target": target, "category": "proof_gap",
+                "lifecycle": "open", "description": "Saved finding " + suffix, "severity": "minor",
+                "impact_reason": "The qualification applies to this claim.",
+                "evidence_refs": ["anc_lem_proof"], "check_refs": refs, "affected_uses": [],
+                "resolution": None}
+        return edit("create", "findings", "fnd_context_" + suffix, dict(body, **changes))
+
+    def projected_findings(self, prepared):
+        context = self.argument_candidate(prepared, "arg_lem")["decision_context"]
+        return {row["ref"]["id"]: row for row in context.get("findings", [])}
+
     def project(self, target, delivered, *, findings=(), displays=None, tasks=(), constituents=None):
         pins = [row.pinned for row in delivered]
         versions = {(row.collection, row.id, row.version): row for row in delivered}
@@ -196,21 +232,7 @@ class DecisionContextTests(TempCase):
     def test_coherent_view_is_read_only_and_private_without_scaffold_changes(self):
         fx = self.fixture(coherent=True).primary()
         with fx.open() as db:
-            independent = stage1.prepare_stage(db, audit_id=fx.audit_id, stage=2,
-                mode="independent", focus=R("items", "itm_lem"))
-            self.assertTrue(independent["prepared"], independent)
-            response = copy.deepcopy(independent["scaffold"])
-            response.update(coverage_note="Synthetic complete separate examination.",
-                            exposure_report={"status": "none_known", "note": "Synthetic source-only context."})
-            for row in response["judgments"]:
-                row.update(state="complete", outcome="supported", extent="whole_unit", omissions="",
-                           reasoning="Synthetic complete proof examination.", conditions=[])
-            raw = canonical_bytes(response)
-            envelope = controller.stage_submission_envelope(packet_id=independent["packet_id"],
-                reviewer="context-test-independent", response_bytes=raw, exposure="source_only",
-                exposure_note="Synthetic separate examination.")
-            submitted = controller.submit_work(db, envelope_bytes=canonical_bytes(envelope), response_bytes=raw)
-            self.assertEqual("accepted", submitted["state"], submitted)
+            self.submit_examination(db, self.prepare_examination(db, fx, "itm_lem"))
             prepared = controller.prepare_work(db, audit_id=fx.audit_id, mode="reconcile", focus=R("items", "itm_lem"))
             self.assertTrue(prepared["prepared"], prepared)
             assessed = derive_full(db, audit_id=fx.audit_id)
@@ -254,3 +276,192 @@ class DecisionContextTests(TempCase):
                 candidate = next(row for row in rows if row["target"] == reconciliation.body["target"])
                 self.assertEqual(candidate["primary_checks"], reconciliation.body["primary_checks"])
                 self.assertEqual(candidate["independent_checks"], reconciliation.body["independent_checks"])
+
+    def test_prepared_argument_shows_only_exact_version_findings_without_changing_decision(self):
+        fx = self.fixture(coherent=True).primary()
+        lemma, theorem = R("items", "itm_lem"), R("items", "itm_thm")
+        argument = R("arguments", "arg_lem")
+        with fx.open() as db:
+            draft = fx.check_edit("chk_context_lem", argument, "composition", state="draft",
+                                  evidence=["anc_lem_proof"])
+            fx.apply(db, [draft], "items:itm_lem", mode="primary")
+            old_pin = fx.pin(db, "checks", draft["id"])
+            fx.apply(db, [edit("replace", "checks", draft["id"], dict(draft["body"], state="complete",
+                next_action=None), old_pin["version"])], "items:itm_lem", mode="primary")
+            independent = self.prepare_examination(db, fx, "itm_lem")
+            self.submit_examination(db, independent)
+
+            fx.apply(db, [self.finding_edit(fx, "direct", argument, [])], "items:itm_lem", mode="primary")
+
+            def prepare(**options):
+                return stage2.prepare(db, audit_id=fx.audit_id, mode="reconcile", focus=lemma, **options)
+
+            baseline = prepare()
+            self.assertTrue(baseline["prepared"], baseline)
+            original = self.argument_candidate(baseline, "arg_lem")
+            compared = [*original["primary_checks"], *original["independent_checks"]]
+            current_pin = fx.pin(db, "checks", draft["id"])
+            other_pin = fx.pin(db, "checks", "chk_comp_thm")
+            group_pin = fx.pin(db, "checks", "chk_der_lem")
+            self.assertIn(current_pin, compared)
+            self.assertNotIn(old_pin, compared)
+            self.assertNotIn(group_pin, compared)
+            self.assertIn(group_pin, baseline["manifest"]["read_set"])
+
+            fx.apply(db, [
+                self.finding_edit(fx, "linked", lemma, compared),
+                self.finding_edit(fx, "cross_task", lemma, [other_pin]),
+                self.finding_edit(fx, "mixed", lemma, [current_pin, group_pin]),
+                self.finding_edit(fx, "empty", lemma, []),
+                self.finding_edit(fx, "stale", lemma, [old_pin]),
+                self.finding_edit(fx, "sibling", theorem, [current_pin]),
+            ], *fx.ITEMS, mode="primary")
+            blind = self.prepare_examination(db, fx, "itm_thm")
+            self.assertNotIn("fnd_context_", str(blind))
+            prepared = prepare()
+            self.assertTrue(prepared["prepared"], prepared)
+            self.assertNotEqual(baseline["packet_id"], prepared["packet_id"])
+            self.assertEqual(prepared["packet_id"], prepare()["packet_id"])
+            candidate = self.argument_candidate(prepared, "arg_lem")
+            context = candidate["decision_context"]
+            findings = self.projected_findings(prepared)
+            self.assertEqual({"fnd_context_direct", "fnd_context_linked"}, set(findings))
+            self.assertEqual("direct_target", findings["fnd_context_direct"]["relation"])
+            linked = db.head("findings", "fnd_context_linked")
+            self.assertEqual(linked.pinned, findings[linked.id]["ref"])
+            self.assertEqual("argument_statement", findings[linked.id]["relation"])
+            self.assertEqual(linked.body["description"], findings[linked.id]["description"])
+            self.assertEqual(compared, findings[linked.id]["check_refs"])
+            for key in ("read_set", "write_scope", "membership_guards"):
+                self.assertEqual(baseline["manifest"][key], prepared["manifest"][key])
+            self.assertEqual(baseline["manifest"]["work"]["tasks"], prepared["manifest"]["work"]["tasks"])
+            for key in ("primary_checks", "independent_checks", "primary_opinions", "independent_opinions"):
+                self.assertEqual(original[key], candidate[key])
+            self.assertEqual(original["decision_context"]["statement"], context["statement"])
+
+            limited = prepare(max_bytes=baseline["manifest"]["work"]["size"]["worker_bytes"])
+            self.assertTrue(limited["prepared"], limited)
+            self.assertEqual(baseline["assigned_task_ids"], limited["assigned_task_ids"])
+            self.assertEqual(original["decision_context"], self.argument_candidate(limited, "arg_lem")["decision_context"])
+            self.assertEqual(baseline["packet"]["records"], limited["packet"]["records"])
+            for old in (baseline, independent):
+                historical = controller.inspect_work(db, packet_id=old["packet_id"])
+                self.assertNotIn(linked.id, str(historical))
+
+            fx.apply(db, [edit("replace", "findings", linked.id, dict(linked.body,
+                description="Later corrected text."), linked.version)], "items:itm_lem", mode="primary")
+            refreshed = prepare()
+            self.assertTrue(refreshed["prepared"], refreshed)
+            self.assertNotEqual(prepared["packet_id"], refreshed["packet_id"])
+            self.assertEqual(db.head("findings", linked.id).pinned,
+                             self.projected_findings(refreshed)[linked.id]["ref"])
+            self.assertEqual("Later corrected text.", self.projected_findings(refreshed)[linked.id]["description"])
+            historical = controller.inspect_work(db, packet_id=prepared["packet_id"])
+            old_card = self.projected_findings(historical)[linked.id]
+            self.assertEqual(linked.pinned, old_card["ref"])
+            self.assertEqual(linked.body["description"], old_card["description"])
+            authored = copy.deepcopy(prepared["scaffold"])
+            for row in authored["integrations"]:
+                row.update(decision="agree", rationale="The saved proof examinations support the same result.",
+                           evidence_refs=[])
+            raw = canonical_bytes(authored)
+            envelope = controller.stage_submission_envelope(packet_id=prepared["packet_id"],
+                reviewer="context-test-coordinator", response_bytes=raw)
+            submitted = controller.submit_work(db, envelope_bytes=canonical_bytes(envelope), response_bytes=raw)
+            self.assertEqual("accepted", submitted["state"], submitted)
+            self.assertEqual(linked.version + 1, db.head("findings", linked.id).version)
+
+    def test_larger_packet_can_add_current_finding_without_spending_space_on_resolved_card(self):
+        fx = self.fixture(coherent=True).primary()
+        lemma = R("items", "itm_lem")
+        with fx.open() as db:
+            self.submit_examination(db, self.prepare_examination(db, fx, "itm_lem"))
+            related = [fx.pin(db, "checks", "chk_comp_lem")]
+            current = self.finding_edit(fx, "current", lemma, related,
+                description="The estimate still requires the premise stated in the source. " * 4)
+            fx.apply(db, [current], "items:itm_lem", mode="primary")
+
+            def start(**options):
+                return controller.prepare_work(db, audit_id=fx.audit_id,
+                    mode="reconcile", focus=lemma, **options)
+
+            reference = start()
+            self.assertTrue(reference["prepared"], reference)
+            self.assertEqual({current["id"]}, set(self.projected_findings(reference)))
+            one_card_bytes = reference["size"]["worker_bytes"]
+            evidence_only_bytes = len(canonical_bytes({key: value for key, value in reference["packet"].items()
+                                                      if key != "argument_statement_findings"}))
+            self.assertLess(evidence_only_bytes, one_card_bytes)
+            # This shorter resolved card sorts before the current card and would
+            # occupy enough of the budget to exclude it if treated as eligible.
+            resolved = self.finding_edit(fx, "a_resolved", lemma, related,
+                lifecycle="resolved", resolution="Corrected.")
+            fx.apply(db, [resolved], "items:itm_lem", mode="primary")
+            bounded = start(max_bytes=one_card_bytes)
+            self.assertTrue(bounded["prepared"], bounded)
+            self.assertEqual({current["id"]}, set(self.projected_findings(bounded)))
+
+            def prepare(max_bytes):
+                return stage2.prepare(db, audit_id=fx.audit_id, mode="reconcile", focus=lemma,
+                                      max_bytes=max_bytes)
+
+            limited = prepare(evidence_only_bytes)
+            self.assertTrue(limited["prepared"], limited)
+            self.assertEqual({}, self.projected_findings(limited))
+            self.assertEqual(limited["packet_id"], prepare(evidence_only_bytes)["packet_id"])
+            expanded = prepare(one_card_bytes)
+            self.assertTrue(expanded["prepared"], expanded)
+            self.assertEqual(limited["revision"], expanded["revision"])
+            self.assertNotEqual(limited["packet_id"], expanded["packet_id"])
+            self.assertEqual({current["id"]}, set(self.projected_findings(expanded)))
+            self.assertEqual(limited["manifest"]["work"]["tasks"], expanded["manifest"]["work"]["tasks"])
+
+    def test_legacy_packet_with_ineligible_statement_finding_is_inspectable_and_skipped_for_dispatch(self):
+        lemma = R("items", "itm_lem")
+        argument = R("arguments", "arg_lem")
+        for delivers_statement_finding in (False, True):
+            with self.subTest(delivers_statement_finding=delivers_statement_finding):
+                name = "legacy_linked" if delivers_statement_finding else "legacy_direct"
+                fx = self.fixture(name, coherent=True).primary()
+                with fx.open() as db:
+                    self.submit_examination(db, self.prepare_examination(db, fx, "itm_lem"))
+                    direct = self.finding_edit(fx, "direct", argument, [])
+                    linked = self.finding_edit(fx, "empty", lemma, [])
+                    fx.apply(db, [direct, linked], "items:itm_lem", mode="primary")
+                    linked_record = db.head("findings", linked["id"])
+                    persist = packets._persist
+
+                    def store_older_packet(database, manifest, packet):
+                        saved, payload = copy.deepcopy((manifest, packet))
+                        saved["work"].pop("argument_statement_finding_refs")
+                        if delivers_statement_finding:
+                            saved["read_set"].append(linked_record.pinned)
+                            saved["write_scope"].append(linked_record.ref)
+                            payload["records"].append(packets._packet_record(linked_record, "reconcile"))
+                            saved["work"]["size"]["unique_records"] += 1
+                            saved["work"]["size"]["worker_bytes"] = len(canonical_bytes(payload))
+                        return persist(database, saved, payload)
+
+                    # Save the old packet shape through the actual preparation
+                    # path. The finding and every other input are real records.
+                    with patch.object(packets, "_persist", side_effect=store_older_packet):
+                        original = controller.prepare_work(db, audit_id=fx.audit_id, mode="reconcile", focus=lemma)
+                    self.assertTrue(original["prepared"], original)
+                    old_id = original["packet_id"]
+                    historical = controller.inspect_work(db, packet_id=old_id)
+                    historic_cards = self.projected_findings(historical)
+                    self.assertIn(direct["id"], historic_cards)
+                    if delivers_statement_finding:
+                        self.assertEqual(linked_record.pinned, historic_cards[linked["id"]]["ref"])
+                    else:
+                        self.assertNotIn(linked["id"], historic_cards)
+
+                    prepared = stage2.prepare(db, audit_id=fx.audit_id, mode="reconcile", focus=lemma)
+                    self.assertTrue(prepared["prepared"], prepared)
+                    if delivers_statement_finding:
+                        self.assertNotEqual(old_id, prepared["packet_id"])
+                    else:
+                        self.assertEqual(old_id, prepared["packet_id"])
+                    self.assertEqual({direct["id"]}, set(self.projected_findings(prepared)))
+                    self.assertEqual(historic_cards,
+                                     self.projected_findings(controller.inspect_work(db, packet_id=old_id)))

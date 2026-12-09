@@ -12,7 +12,7 @@ from paper_core.errors import PublicationError
 
 @unittest.skipUnless(node_available(), "existing global Node.js is unavailable")
 class PresentationRecoveryTests(TempCase):
-    WORKING_LIMIT = "This working report does not establish completion of the promised audit scope."
+    WORKING_LIMIT = "Completion of the requested focus is unconfirmed."
 
     def frozen(self, name="case"):
         fixture = self.fixture(name).audit(independent_required=False).primary()
@@ -192,20 +192,20 @@ class PresentationRecoveryTests(TempCase):
                                        "--out", self.path(kind + ".html"))
                 self.assert_published_pair(built)
                 page = Path(built["output_path"]).read_text(encoding="utf-8")
-                patterns = (r'<section\b[^>]*data-reader-report-state\b[^>]*>.*?</section>',
-                            r'<p\b[^>]*data-proof-process-complete="true"[^>]*>.*?</p>')
-                for pattern in patterns:
+                snapshot, _ = finalization.load_finalization(bundle)
+                count = snapshot["status"]["progress"]["required_obligations"]
+                patterns = ((r'<section\b[^>]*data-reader-report-state\b[^>]*>.*?</section>', partial),
+                            (r'<p\b[^>]*data-proof-process-complete="true"[^>]*>.*?</p>', False))
+                for pattern, caveat_expected in patterns:
                     section = re.search(pattern, page, re.S)
                     self.assertIsNotNone(section)
-                    self.assertIn("Registered examinations complete.", section[0])
-                    self.assertNotIn("Required examinations complete.", section[0])
-                    self.assertEqual(partial, self.WORKING_LIMIT in section[0])
-                    if partial:
+                    self.assertIn(f"All {count} registered examinations are complete.", section[0])
+                    self.assertEqual(caveat_expected, self.WORKING_LIMIT in section[0])
+                    if caveat_expected:
                         altered = page[:section.start()] + section[0].replace(self.WORKING_LIMIT, "", 1) + page[section.end():]
-                        snapshot, _ = finalization.load_finalization(bundle)
                         accepted = publish.mechanical_acceptance(altered.encode("utf-8"), snapshot["projection"],
                                                                  build={"kind": snapshot["kind"]})
-                        self.assertEqual("fail", accepted["status"], "each visible working limitation is required")
+                        self.assertEqual("fail", accepted["status"], "the visible coverage caveat is required")
                 self.assertEqual(saved_science, self.science(fixture, bundle))
         self.assertEqual(database_hash, sha(fixture.path.read_bytes()))
 

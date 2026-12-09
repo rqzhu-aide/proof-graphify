@@ -1,6 +1,6 @@
 # Proof Graphify
 
-[![Version v3.4.16](https://img.shields.io/badge/version-v3.4.16-6366f1)](SKILL.md)
+[![Version v3.5.6](https://img.shields.io/badge/version-v3.5.6-6366f1)](SKILL.md)
 
 **Explore a paper's main results, important prerequisites, and connections in the style of [Archify](https://github.com/tt-a1i/archify).**
 
@@ -31,6 +31,20 @@ proof-graphify-<paper-name>/
 ```
 
 **Share the HTML alone. Keep the database for future revisions.** See the [database guide](references/database.md) for focused initialization, editing, and export, and [SKILL.md](SKILL.md) for the current skill version.
+
+Version 3.5.6 bundles paper core 3.5.6. When a source-qualified search finds a proof passage belonging to the result, the reader can open its card from the search results.
+
+Version 3.5.2 bundles paper core 3.3.23. When a theorem statement and its proof give materially different formulas or conditions, the overview preserves the printed claim and identifies what the proof uses.
+
+Version 3.5.1 makes clicks select the closest visible dependency arrow and supports theorem searches qualified by supplement. The authoring guidance clarifies how to describe scaling and limiting variance.
+
+Version 3.5.0 puts the statement, proof idea, and prerequisites together in each result card. New overviews use the paper's notation for mathematical claims and decisive proof steps. This release bundles paper core 3.3.22.
+
+Version 3.4.19 bundles paper core 3.3.22. Search distinguishes main and supplementary results that share a number and opens their recorded aliases.
+
+Version 3.4.18 bundles paper core 3.3.21. Named search results open at their headings, and statements and connections have distinct controls. Search recognizes saved supplementary result names.
+
+Version 3.4.17 bundles paper core 3.3.20, improves named-result search and math operators, and removes exact repeated comparison prose from the initial card view while retaining full connection evidence. No source comparison or review work is added.
 
 Version 3.4.16 refreshes the shared bundle alongside Proof Check. Graphify retains its existing authoring, source-comparison and delivery workflow; the paper core version remains 3.3.18.
 

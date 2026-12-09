@@ -54,6 +54,7 @@ class Element {
   hasAttribute(key) { return Object.hasOwn(this.attrs, key); }
   setAttribute(key, value) { this.attrs[key] = String(value); }
   removeAttribute(key) { delete this.attrs[key]; }
+  remove() { if (this.parentElement) this.parentElement.children.splice(this.parentElement.children.indexOf(this), 1); this.parentElement = null; }
   appendChild(child) {
     if (child.parentElement) child.parentElement.children.splice(child.parentElement.children.indexOf(child), 1);
     this.children.push(child); child.parentElement = this; return child;
@@ -141,6 +142,7 @@ function dispatch(target, event) {
   event.stopPropagation = () => { event.stopped = true; };
   event.stopImmediatePropagation = () => { event.stopped = true; event.immediate = true; };
   const path = []; for (let element = target; element; element = element.parentElement) path.push(element);
+  if (path.includes(document)) path.push(window);
   for (const capture of [true, false]) {
     for (const element of capture ? [...path].reverse() : path) {
       for (const listener of element.listeners.get(event.type) || [])
@@ -177,16 +179,23 @@ assert(outsideClick, 'Generated outside-click handler is missing.');
 vm.runInNewContext(outsideClick, { document, chip, container, lensDragClickPointer:null, clear: () => focus.clear() });
 }
 let searchParses = 0;
+const Archify = { focus, view: { fitScale() { return 1; }, centerAt() { centers++; }, reset() {} } };
 const context = vm.createContext({
-  document, window, Archify: { focus, view: { centerAt() { centers++; }, reset() {} } },
-  JSON:{parse(value) { searchParses++; return JSON.parse(value); }},
+  document, window, Archify, URLSearchParams,
+  JSON:{stringify:JSON.stringify, parse(value) { searchParses++; return JSON.parse(value); }},
   location: {hash:process.argv[3]?.startsWith('fragment') ? (process.argv[3].includes('use') ? '#proof-index-use-independence-use' : '#proof-index-item-result') : ''},
   MutationObserver: class { constructor(callback) { this.callback = callback; } observe() { observers.push(this.callback); } },
   requestAnimationFrame: schedule, cancelAnimationFrame: id => callbacks.delete(id),
   setTimeout: schedule, clearTimeout: id => callbacks.delete(id),
   MouseEvent: class { constructor(type, options) { this.type = type; Object.assign(this, options); } },
 });
-window.Archify = { focus, view: { centerAt() { centers++; }, reset() {} } };
+window.Archify = Archify;
+context.location.href = 'file:///reader.html' + context.location.hash;
+window.history = {pushState(_state, _title, url) {
+  const address = new URL(url, context.location.href);
+  context.location.hash = address.hash;
+  context.location.href = address.href;
+}};
 const runtime = packet.scripts.find(source => source.includes('function initializeScientificReader'));
 assert(runtime, 'Generated proof runtime is missing.');
 assert(!runtime.includes('SOURCE_QUOTE'),'The runtime must not serialize the scientific search entries again.');
@@ -197,6 +206,44 @@ if (auditMode) {
 vm.runInContext(runtime, context); flush();
 assert.equal(searchParses,1,'Reader initialization must parse the retained search payload once.');
 assert.equal(centers, 0, 'Opening the overview must retain the complete selected graph.');
+if (process.argv[3] === 'keyboard') {
+  const nodes = svg.querySelectorAll('g[data-node-id]');
+  const node = id => nodes.find(entry => entry.getAttribute('data-node-id') === id);
+  assert.equal(nodes.length, 28, 'Only recorded results participate in keyboard traversal.');
+  for (const entry of nodes) {
+    assert(entry.hasAttribute('data-node-component') && entry.hasAttribute('data-node-rank'));
+    assert.equal(entry.getAttribute('data-node-x'), entry.querySelector('rect').getAttribute('x'));
+    assert.equal(entry.getAttribute('data-node-y'), entry.querySelector('rect').getAttribute('y'));
+  }
+  const first = node('assumption'), side = node('b-0'), stacked = node('c-0');
+  assert.notEqual(first.getAttribute('data-node-component'), side.getAttribute('data-node-component'));
+  assert.equal(first.getAttribute('data-node-rank'), stacked.getAttribute('data-node-rank'));
+  assert.notEqual(first.getAttribute('data-node-x'), side.getAttribute('data-node-x'), 'Fixture includes side-by-side components.');
+  assert(Number(stacked.getAttribute('data-node-y')) > Number(first.getAttribute('data-node-y')), 'Fixture includes stacked components.');
+  function press(key, expected, extra={}) {
+    dispatch(document.activeElement, {type:'keydown',key,...extra});
+    flush();
+    assert.equal(document.activeElement, node(expected), `Expected ${expected} after ${key}`);
+    assert.equal(active, 'result', 'Keyboard traversal must preserve pinned scientific content.');
+  }
+  focus.set('result', {toggle:false}); flush();
+  first.focus();
+  press('ArrowDown','assumption',{isComposing:true});
+  press('ArrowDown','assumption',{keyCode:229});
+  const down = ['moment','third','fourth','fifth','fifth'];
+  const up = ['fourth','third','moment','assumption','assumption'];
+  for (const target of down) press('ArrowDown', target);
+  for (const target of up) press('ArrowUp', target);
+  press('ArrowRight','result');
+  press('ArrowLeft','moment'); // The first recorded input is below the nearest one.
+  for (const prefix of ['b','c','d']) {
+    node(`${prefix}-0`).focus();
+    for (const i of [1,2,3,4,4]) press('ArrowDown', `${prefix}-${i}`);
+    for (const i of [3,2,1,0,0]) press('ArrowUp', `${prefix}-${i}`);
+  }
+  console.log(JSON.stringify({ component_keyboard_traversal: true }));
+  process.exit(0);
+}
 if (process.argv[3]?.startsWith('fragment')) {
   const isUse = process.argv[3].includes('use');
   const linked = document.getElementById(isUse ? 'proof-index-use-independence-use' : 'proof-index-item-result');
@@ -217,6 +264,49 @@ if (process.argv[3]?.startsWith('fragment')) {
   process.exit(0);
 }
 function sharedSourceSearchAndPrint() {
+  const search = document.getElementById('proof-search');
+  const results = document.getElementById('proof-search-results');
+  const useKey = 'use:independence-use:logic';
+  const rfNames = [1, 3, 5, 8, 9, 11].flatMap(number =>
+    [`Theorem ${number} (supp)`, `Supp. Thm. ${number}`].map(value =>
+      [value, `item-rf-${number}`, `RF_RESULT_${number}:`, null]));
+  for (const [value,id,marker,key] of [
+    ['Theorem 2','item-result','RESULT_TEXT',null],
+    ['Main Theorem 2','item-result','RESULT_TEXT',null],
+    ['Variance decomposition theorem','item-result','RESULT_TEXT',null],
+    ['Supplement Theorem 12','item-result','RESULT_TEXT',null],
+    ['Theorem 12','item-result','RESULT_TEXT',null],
+    ['item:result:statement','item-result','RESULT_TEXT','item:result:statement'],
+    ['Independence removes covariance','use-independence-use','RELATION_TEXT',null],
+    [useKey,'use-independence-use','RELATION_TEXT',useKey],
+    ...rfNames,
+  ]) {
+    for (const method of ['click','Enter']) {
+      const beforeCenters = centers;
+      search.value = value;
+      dispatch(search,{type:'input'}); flush();
+      const button = results.querySelector('button'); assert(button, `A saved result must match ${value}.`);
+      if (value === 'Theorem 2') {
+        assert.equal(button.querySelector('strong').textContent, 'Theorem 2');
+        const statementHit = results.querySelectorAll('button')[1];
+        assert.equal(statementHit.querySelector('strong').textContent, 'Statement');
+        assert.equal(statementHit.querySelector('.proof-search-where').textContent, 'in Theorem 2');
+        assert.match(statementHit.querySelector('.proof-search-snippet').textContent, /RESULT_TEXT: the variance/);
+      }
+      if (method === 'click') button.click();
+      else { search.focus(); dispatch(search,{type:'keydown',key:'Enter'}); }
+      flush();
+      const article = document.getElementById(svg ? 'proof-selection' : 'proof-index-'+id);
+      assert(article.textContent.includes(marker), `${value} must open its result or relationship.`);
+      const target = key && article.querySelector(`[data-reader-search-key="${key}"]`);
+      if (key) assert(target, `${key} must identify its saved evidence.`);
+      const itemHeading = id.startsWith('item-') && (svg ? document.getElementById('relationship-lens-title') : article.querySelector('.proof-detail-heading'));
+      if (id.startsWith('item-')) assert(itemHeading, 'An item must have an identifying heading.');
+      assert(document.activeElement === (target || itemHeading || article), `${method} for ${value} must focus its destination.`);
+      assert(document.querySelector('.is-target') === (target || null));
+      assert.equal(centers, beforeCenters, 'Scientific search must preserve the graph camera.');
+    }
+  }
   const outgoingSearch = document.getElementById('proof-search'); outgoingSearch.value = 'RELATION_TEXT';
   dispatch(outgoingSearch,{type:'input'}); flush();
   const outgoingHit = document.getElementById('proof-search-results').querySelectorAll('button').find(button => button.textContent.includes('Used by'));
@@ -227,7 +317,7 @@ function sharedSourceSearchAndPrint() {
   assert.equal(outgoing.tagName,'details');
   assert(outgoing.hasAttribute('open'), 'The target disclosure itself must open.');
   assert.equal(document.activeElement,outgoing);
-  const search = document.getElementById('proof-search'); search.value = 'SOURCE_QUOTE';
+  search.value = 'SOURCE_QUOTE';
   dispatch(search,{type:'input'}); flush();
   const hit = document.getElementById('proof-search-results').querySelector('button'); assert(hit);
   assert(!hit.textContent.includes('item:result'), 'Search aliases must stay hidden.');
@@ -239,7 +329,7 @@ function sharedSourceSearchAndPrint() {
   const disclosures = document.querySelectorAll('details').filter(element=>element.closest('.proof-reader') || element.closest('.proof-index') || element.hasAttribute('data-reader-disclosure'));
   const states=disclosures.map(element=>element.hasAttribute('open')), selected=active, relationId=relation?.id;
   window.listeners.get('beforeprint')[0].callback(); window.listeners.get('beforeprint')[0].callback();
-  assert(disclosures.every(element=>element.hasAttribute('open')));
+  assert.deepEqual(disclosures.map(element=>element.hasAttribute('open')),states);
   window.listeners.get('afterprint')[0].callback();
   assert.deepEqual(disclosures.map(element=>element.hasAttribute('open')),states);
   assert.equal(active,selected); assert.equal(relation?.id,relationId);
@@ -303,7 +393,9 @@ if (document.getElementById('proof-details'))
 dispatch(svg.querySelector('[data-node-id="assumption"]'), { type: 'click' }); flush();
 assert(!chip.hidden); assert.match(panel.innerHTML, /ASSUMPTION_TEXT/);
 assert(!panel.innerHTML.includes('RESULT_TEXT'));
-assert.equal(scrolls.at(-1), 'proof-selection', 'Selecting an ordinary item must reveal its reading panel.');
+const itemHeading = document.getElementById('relationship-lens-title');
+assert.equal(document.activeElement, itemHeading);
+assert.equal(scrolls.at(-1), itemHeading.id, 'Selecting an ordinary item must reveal its title.');
 dispatch(svg.querySelector('[data-node-id="assumption"]'), { type: 'click' }); flush();
 assert.equal(active, 'assumption', 'Repeated native activation must retain the result.');
 routeContext.mode='source';
@@ -318,7 +410,8 @@ dispatch(resultLink, { type: 'click' }); flush();
 assert(centers > 0, 'Explicit result navigation must retain its readable camera view.');
 assert.match(panel.innerHTML, /RESULT_TEXT/);
 assert.equal(resultLink.getAttribute('aria-current'),'true','The current Results entry must be announced.');
-assert.equal(scrolls.at(-1), 'proof-selection', 'Result navigation must reveal the reading panel.');
+assert.equal(document.activeElement, itemHeading);
+assert.equal(scrolls.at(-1), itemHeading.id, 'Result navigation must reveal the title.');
 for (const selector of ['#btn-theme', '#btn-preset', '#proof-readable-view', '[data-view="in"]']) {
   dispatch(document.querySelector(selector), { type: 'click' }); flush();
   assert.equal(active, 'result', `${selector} discarded the selected result.`);

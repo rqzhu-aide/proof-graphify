@@ -145,8 +145,8 @@ class MaintenanceWorkflowTests(unittest.TestCase):
         self.assertEqual({(row["collection"], row["id"]) for row in receipt["math_diagnostics"]},
                          {("items", "a"), ("uses", "a")})
         html = output.read_text(encoding="utf-8")
-        self.assertIn('Assumption 1 (statement):<br><code>', html)
-        self.assertIn('Assumption 1 → Theorem 1 (contribution explanation):<br><code>', html)
+        self.assertIn('Assumption 1 · statement<br><code>', html)
+        self.assertIn('Assumption 1 → Theorem 1 · contribution explanation<br><code>', html)
         self.assertNotIn('<code>a</code>', html)
         self.assertIn(r'\privateA', html)
 

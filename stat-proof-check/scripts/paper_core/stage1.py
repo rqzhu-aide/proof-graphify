@@ -9,7 +9,9 @@ from .audit_compatibility import validate_assignment_audit
 from .bindings import task_binding_changes
 from .controller import _assignment_assistance, submit_work
 from .errors import CoreError, InvalidRequest
-from .packets import copied_unit_notes_in_packet, independent_context_changes, prepare_assignment
+from .packets import (COHERENT_PROTOCOL, argument_statement_findings,
+                      copied_unit_notes_in_packet, external_source_note_changed,
+                      independent_context_changes, prepare_assignment)
 from .validation import State
 from .work import derive_work, select_assignment
 
@@ -50,6 +52,48 @@ def stage_status(db, *, audit_id, stage=1, mode=None, focus=None, revision=None)
             "performed": sum(t["required"] and t["state"] == "satisfied" for t in tasks),
             "remaining_task_ids": [t["id"] for t in tasks if t["required"] and t["state"] != "satisfied"],
             "coordinator_actions": view["coordinator_actions"]}
+
+
+def _legacy_argument_finding_refs(manifest, assessed):
+    """Find the statement cards the older projection would show from ordinary packet pins."""
+    derivation, assessment = assessed
+    by_statement = {}
+    for pin in manifest["read_set"]:
+        if pin["collection"] != "findings":
+            continue
+        finding = derivation.snap.live("findings", pin["id"])
+        if (finding is not None and finding.pinned == pin
+                and finding.body["audit_id"] == assessment["audit_id"]):
+            owner = finding.body["target"]
+            key = owner["collection"], owner["id"]
+            by_statement.setdefault(key, set()).add((finding.id, finding.version))
+    if not by_statement:
+        return {}
+
+    # The old projection also built candidate rows for eligible checks delivered
+    # alongside assigned tasks. Match those rows without scanning the whole audit.
+    arguments = {task["target"]["id"] for task in manifest["work"]["tasks"]
+                 if task["kind"] == "reconciliation" and task["target"]["collection"] == "arguments"}
+    for pin in manifest["read_set"]:
+        if pin["collection"] != "checks":
+            continue
+        info = assessment["judgments"].get(f"checks:{pin['id']}")
+        if (info is not None and info["ref"] == pin and info["target"]["collection"] == "arguments"
+                and derivation.integration_eligible(info)):
+            arguments.add(info["target"]["id"])
+
+    shown = {}
+    for pin in manifest["read_set"]:
+        if pin["collection"] != "arguments" or pin["id"] not in arguments:
+            continue
+        argument = derivation.snap.version("arguments", pin["id"], pin["version"])
+        if argument is None or argument.retired:
+            continue
+        owner = argument.body["target"]
+        refs = by_statement.get((owner["collection"], owner["id"]))
+        if refs:
+            shown[argument.id] = refs
+    return shown
 
 
 def _reuse_assignment(db, *, audit_id, mode, selection, max_bytes, assessed):
@@ -99,6 +143,25 @@ def _reuse_assignment(db, *, audit_id, mode, selection, max_bytes, assessed):
             drift = independent_context_changes(state, manifest)
             if drift["records"] or drift["relations"]:
                 continue
+            snapshot = assessed[0].snap
+            if (manifest.get("review_basis", "source_only") == "source_only"
+                    and manifest["base_revision"] != snapshot.revision
+                    and external_source_note_changed(snapshot, packet)):
+                continue
+        if mode == "reconcile" and manifest.get("protocol_version") == COHERENT_PROTOCOL:
+            work = manifest["work"]
+            saved_refs = work.get("argument_statement_finding_refs")
+            if (saved_refs is None or manifest["base_revision"] != assessed[1]["revision"]
+                    or max_bytes > work["limits"]["max_bytes"]):
+                current_refs, cards = argument_statement_findings(manifest, assessed=assessed, max_bytes=max_bytes,
+                    prior_cards=packet.get("argument_statement_findings", ()))
+                if saved_refs is None:
+                    eligible = {argument: {(pin["id"], pin["version"]) for pin in pins}
+                                for argument, pins in current_refs.items()}
+                    if cards or _legacy_argument_finding_refs(manifest, assessed) != eligible:
+                        continue
+                elif saved_refs != current_refs:
+                    continue
         return _assignment_assistance(db, {"prepared": True, "reused": True,
             "packet_id": saved["packet_id"], "revision": db.max_revision(), "audit_id": audit_id,
             "mode": mode, "assigned_task_ids": sorted(assigned), "manifest": manifest,
@@ -153,7 +216,8 @@ def prepare_stage(db, *, audit_id, stage=1, mode="primary", focus=None, task_ids
                                max_bytes=max_bytes, assessed=assessed)
     if reused is not None:
         return _preparation_feedback({**reused, "stage": stage, "correction": correct})
-    prepared = prepare_assignment(db, audit_id=audit_id, mode=mode, selection=selection, max_bytes=max_bytes)
+    prepared = prepare_assignment(db, audit_id=audit_id, mode=mode, selection=selection, max_bytes=max_bytes,
+                                  assessed=assessed)
     if prepared.get("prepared"):
         prepared = _assignment_assistance(db, prepared, assessed=assessed)
     return _preparation_feedback({**prepared, "stage": stage, "reused": False, "correction": correct})

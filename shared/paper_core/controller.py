@@ -840,7 +840,8 @@ def prepare_work(db, *, audit_id, mode, focus=None, task_ids=(), exclude_task_id
                                         "allow_provisional": allow_provisional})
     if not selection.get("prepared"):
         return {"revision": view["revision"], "audit_id": audit_id, "mode": mode, **selection}
-    prepared = prepare_assignment(db, audit_id=audit_id, mode=mode, selection=selection, max_bytes=max_bytes)
+    prepared = prepare_assignment(db, audit_id=audit_id, mode=mode, selection=selection, max_bytes=max_bytes,
+                                  assessed=assessed)
     return _assist(db, prepared, assessed=assessed)
 
 

@@ -9,7 +9,7 @@ import re
 from pathlib import Path
 from unittest.mock import patch
 
-from support import Fixture, R, TempCase, edit, node_available, sha, write_json
+from support import Fixture, R, TempCase, edit, node_available, run_cli, sha, write_json
 from paper_core import finalization, math_render, publish, review, sources
 from paper_core.assessment import derive_full
 from paper_core.errors import InvalidRequest, PublicationError
@@ -128,6 +128,59 @@ class FinalizationTests(TempCase):
         finalization.validate_finalization(snapshot, receipt)
         self.assertEqual("aud_1", snapshot["audit_id"])
         self.assertTrue(snapshot["process_complete"])
+
+    def test_partial_note_requires_the_flag_and_a_retry_preserves_frozen_bytes(self):
+        fixture = self.fixture(coherent=True).audit(mode="full", independent_required=False).primary()
+        directory = self.work / "frozen"
+        args = ["stage2", "finalize", fixture.path, "--audit", "aud_1", "--out", directory]
+        note = "The sensitivity analysis in Appendix C was not examined."
+        error, _ = run_cli(*args, "--partial-note", note, expect=2)
+        self.assertIn("requires --partial", error["error"]["message"])
+        self.assertFalse(directory.exists())
+        with self.assertRaises(InvalidRequest):
+            self.freeze(fixture, partial=True, partial_note="   ")
+        result, _ = run_cli(*args, "--partial", "--partial-note", note)
+        snapshot, _ = finalization.load_finalization(directory)
+        self.assertEqual("working", snapshot["kind"])
+        self.assertTrue(snapshot["process_complete"])
+        self.assertEqual(note, snapshot["partial_note"])
+        self.assertEqual(1, Path(result["snapshot_path"]).read_text(encoding="utf-8").count(note))
+        self.assertNotIn(note, Path(result["summary_path"]).read_text(encoding="utf-8"))
+        before = {p.name: p.read_bytes() for p in directory.iterdir()}
+        with patch.object(finalization, "derive_full", side_effect=AssertionError("unnecessary rederivation")):
+            self.assertTrue(self.freeze(fixture, partial=True, partial_note=note)["reused"])
+            self.assertTrue(self.freeze(fixture)["reused"])
+            with self.assertRaises(InvalidRequest) as conflict:
+                self.freeze(fixture, partial=True, partial_note=note + " Another omission.")
+        self.assertEqual("FINALIZATION_CONFLICT", conflict.exception.code)
+        self.assertEqual(before, {p.name: p.read_bytes() for p in directory.iterdir()})
+
+    def test_partial_note_is_visible_once_in_the_report_and_delivery_openings(self):
+        self.require_node()
+        fixture = self.fixture(coherent=True).audit(mode="full", independent_required=False).primary()
+        note = "Appendix C <draft> & [table] were not examined."
+        result = self.freeze(fixture, partial=True, partial_note=note)
+        published = publish.publish_frozen(result["directory"], output=self.work / "report.html")
+        snapshot, _ = finalization.load_finalization(result["directory"])
+        payload = publish.frozen_render_input(snapshot, snapshot_sha256=result["snapshot_sha256"])
+        html = Path(published["output_path"]).read_bytes()
+        visible = DATA_ISLANDS.sub(b"", html)
+        note_markup = b"Appendix C &lt;draft&gt; &amp; [table] were not examined."
+        caveat = b"Whole-paper coverage is unconfirmed."
+        self.assertEqual(1, visible.count(note_markup))
+        self.assertEqual(1, visible.count(caveat))
+        self.assertLess(visible.index(caveat), visible.index(note_markup))
+        self.assertIn(b"<strong>Reported coverage limit</strong>", visible)
+        self.assertIn(b"Full paper requested.", visible)
+        self.assertEqual(note, published["receipt"]["delivery_brief"]["partial_note"])
+        message = published["receipt"]["delivery_message"]
+        escaped = r"Appendix C \<draft\> & \[table\] were not examined."
+        self.assertEqual(1, message.count(escaped))
+        self.assertIn("Whole-paper coverage is unconfirmed. **Reported coverage limit** · " + escaped,
+                      message.split("\n\n")[0])
+        self.assertEqual("pass", published["receipt"]["renderer"]["python_acceptance"]["status"])
+        self.assertEqual("fail", publish.mechanical_acceptance(html.replace(note_markup, b"Changed partial note."),
+                         payload["projection"], build=payload["build"])["status"])
 
     def test_triage_and_incomplete_audits_produce_only_working_delivery(self):
         for mode in ("triage", "focused"):

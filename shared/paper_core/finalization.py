@@ -125,6 +125,9 @@ def validate_finalization(snapshot, receipt):
         errors.append("limitation count is inconsistent")
     if snapshot.get("kind") not in ("working", "release"):
         errors.append("kind must be working or release")
+    if "partial_note" in snapshot and (snapshot.get("kind") != "working"
+            or not isinstance(snapshot["partial_note"], str) or not snapshot["partial_note"].strip()):
+        errors.append("a partial note must be nonempty text in a working snapshot")
     if snapshot.get("kind") == "release" and (snapshot.get("process_complete") is not True
             or snapshot.get("representation_settled") is not True or blockers or count != 0):
         errors.append("release must have its promised work and source representation complete")
@@ -191,8 +194,10 @@ def _result(directory, snapshot, receipt, *, reused=False):
             "status": snapshot["status"], "reused": reused}
 
 
-def finalize_audit(db, *, audit_id, output, partial=False, include_export=False):
+def finalize_audit(db, *, audit_id, output, partial=False, partial_note=None, include_export=False):
     """Freeze valid limited work as working output, or performed work as release output."""
+    if partial_note is not None and (not partial or not isinstance(partial_note, str) or not partial_note.strip()):
+        raise InvalidRequest("--partial-note requires --partial and nonempty text")
     if db.conn.in_transaction:
         raise InvalidRequest("freeze requires a connection without an active transaction")
     directory = resolve_path(output)
@@ -206,7 +211,9 @@ def finalize_audit(db, *, audit_id, output, partial=False, include_export=False)
         if directory.exists() and any(directory.iterdir()):
             snapshot, receipt = load_finalization(directory)
             if (snapshot["revision"], snapshot["audit_id"], snapshot["database_path"], bool(receipt.get("export"))) != (
-                    revision, audit_id, str(db.path.resolve()), bool(include_export)) or (partial and snapshot["kind"] != "working"):
+                    revision, audit_id, str(db.path.resolve()), bool(include_export)) or (
+                    partial and snapshot["kind"] != "working") or (
+                    partial_note is not None and partial_note != snapshot.get("partial_note")):
                 raise InvalidRequest("freeze destination contains a different request; choose a new directory",
                                      code="FINALIZATION_CONFLICT")
             return _result(directory, snapshot, receipt, reused=True)
@@ -261,6 +268,8 @@ def finalize_audit(db, *, audit_id, output, partial=False, include_export=False)
             "status": {"progress": assessment["progress"], "independent": assessment["independent"],
                        "findings": assessment["findings"], "assessments": {
                            k: public_assessment(v) for k, v in sorted(assessment["assessments"].items())}}}
+        if partial_note is not None:
+            snapshot["partial_note"] = partial_note
         summary = {"revision": revision, "audit_id": audit_id, "kind": kind,
                    "summary": projection["summary"], "status": snapshot["status"]}
         receipt = {k: snapshot[k] for k in ("revision", "audit_id", "paper_id", "kind", "scope", "source_identity",

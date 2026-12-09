@@ -280,13 +280,15 @@ def worker_guidance(mode, *, composition=False):
             "Local checks and coverage rows are optional; do not invent omitted-proof routes.")
     if mode == "independent":
         guidance["evidence_note"] = (
-            "source-navigation.json optionally locates all packet anchors by source and version, including "
-            "prerequisites and continuations. Use only packet-registered IDs in evidence_refs. Other inspected "
-            "material may be cited by traceable locators in reasoning or coverage_note; that prose does not bind "
-            "evidence or establish support. Fix harmless citation formatting locally. When support relies on "
-            "newly consumed evidence, ask the coordinator to capture and extend context for the unchanged question. "
-            "Return a response naming the extended packet; reuse current reasoning and already examined passages. "
-            "Examine only material still unexamined or materially changed, or leave support unresolved.")
+            "Optional source-navigation.json locates packet anchors by source and version. "
+            "Index entries assign no additional review. Only packet-registered IDs belong in evidence_refs. "
+            "Other inspected material may be cited by traceable locator in reasoning or coverage_note "
+            "without binding evidence or establishing support. Fix harmless citation formatting locally. "
+            "If support relies on newly consumed evidence, ask the coordinator to capture it. "
+            "For source-only work, request context extension for the unchanged question. "
+            "For an assigned route, request a fresh packet for that route with the evidence attached. "
+            "Name the resulting packet. Reuse permitted reasoning and examine only unexamined or "
+            "materially changed material, or leave support unresolved.")
     if mode == "primary":
         guidance["authoring_note"] = (
             "The coordinator alone writes the shared database. Source-based local drafts may precede graph IDs. "
@@ -333,11 +335,11 @@ def _response_guidance(mode):
                          "source-only review. Reuse readable evidence; "
                          "if a consequential symbol remains unreadable, identify the local limitation or seek clarification. "
                         "Replace the example's anchor placeholder and author all scientific fields. "
-                        "The coordinator maps your unchanged response. Preserve extra prerequisite concerns "
-                        "in coverage_note; concerns undermining the assigned conclusion belong in its reasoning "
-                        "and outcome. Do not silently add hypotheses. Context extension keeps the same obligation; "
-                        "a new target outside scope is a disclosed concern, not an automatic new assignment. "
-                        "An unresolved judgment needs a reason, not a newly constructed proof or counterexample."}
+                        "The coordinator maps your unchanged response. Explain a prerequisite defect that "
+                        "undermines the assigned conclusion in that conclusion’s reasoning and outcome. "
+                        "Put other prerequisite concerns in coverage_note. Do not silently add hypotheses. "
+                        "Context extension keeps the same obligation. Disclose out-of-scope targets "
+                        "without expanding the assignment. Explain unresolved judgments."}
     if mode == "primary":
         return {"mode": mode, "response_shape": describe(c.WORK_PRIMARY_RESPONSE),
                 "optional_finding_example": _finding_example(),
@@ -378,7 +380,9 @@ def _response_guidance(mode):
                          "and the task IDs of integrations included in this response; scripts link current opinions. "
                          "Do not duplicate an existing finding for the same concern. Omit findings when none is new; "
                          "a gap or unresolved decision alone need not create one. "
-                         "For adopted corrections, update only changed finding fields through review reconcile; carry qualifications into the card and identified affected current rationales/conclusions. "
+                         "Include accepted conditions in a new finding. If an accepted correction changes an existing finding’s claim, consequence, or proposed repair, "
+                         "use review reconcile to amend the sentence that makes that assertion, even if the severity stays the same or another card gives the condition. "
+                         "Keep accurate fields and carry the correction into already identified affected rationales or conclusions. "
                          "A rationale does not update those records. Reuse saved reasoning, preserving surviving grounds, original opinions, history, unresolved consequences and coverage limits. "
                          "For completed current integrations with unchanged scientific inputs, use documented --correct --task. "
                          "Add no source pass, dependency search, read-back round or reviewer solely to apply an established correction; existing affected-work rules govern materially changed or unexamined content. "
@@ -448,7 +452,7 @@ def _decision_context_index(db, read_set):
     return records, by_ref, specs
 
 
-def _reconciliation_context(target, index, *, derivation, assessment):
+def _reconciliation_context(target, index, *, derivation, assessment, argument_findings=None):
     """Optional local facts, with currentness supplied by the existing assessment."""
     records, by_ref, specs = index
     context, limits = {"target": deepcopy(target)}, []
@@ -538,15 +542,19 @@ def _reconciliation_context(target, index, *, derivation, assessment):
     findings = []
     for related, relation in relations:
         key = f"{related['collection']}:{related['id']}"
-        for finding in derivation.findings_by_target.get(key, ()):
-            delivered = pinned(finding.pinned)
-            if delivered is None or delivered.body["audit_id"] != assessment["audit_id"]:
+        current = {finding.id: finding.pinned for finding in derivation.findings_by_target.get(key, ())}
+        supplied = (argument_findings if relation == "argument_statement" and argument_findings is not None
+                    else (pinned(pin) for pin in current.values()))
+        for delivered in supplied:
+            if (delivered is None or delivered.body["audit_id"] != assessment["audit_id"]
+                    or delivered.body["target"] != related):
                 continue
             fields = ("target", "lifecycle", "category", "severity", "description", "impact_reason", "resolution",
                       "evidence_refs", "check_refs")
             row = {"ref": deepcopy(delivered.pinned), "relation": relation,
                    **{field: deepcopy(delivered.body[field]) for field in fields if field in delivered.body}}
-            status = derivation.review_display.displays.get(finding.id)
+            status = (derivation.review_display.displays.get(delivered.id)
+                      if current.get(delivered.id) == delivered.pinned else None)
             row["review_display"] = deepcopy(status) if status is not None else {"status": "unavailable"}
             if status is None:
                 limits.append("A delivered finding has no cached review display classification; no current conclusion is inferred.")
@@ -656,7 +664,22 @@ def coordinator_guidance(db, manifest, *, assessed=None, include_context=True):
         return result
     rows = {}
     coherent = derivation.audit.body["protocol_version"] == "coherent-proof-audit/1"
-    context_index = _decision_context_index(db, manifest["read_set"]) if coherent and include_context else None
+    finding_refs = manifest.get("work", {}).get("argument_statement_finding_refs")
+    argument_findings, context_index = None, None
+    if coherent and include_context:
+        context_index = _decision_context_index(db, manifest["read_set"])
+        if finding_refs is not None:
+            records = dict(context_index[0])
+            argument_findings = {}
+            for argument_id, pins in finding_refs.items():
+                argument_findings[argument_id] = supplied = []
+                for pin in pins:
+                    key = pin["collection"], pin["id"], pin["version"]
+                    if key not in records:
+                        records[key] = derivation.snap.version(*key)
+                    record = records[key]
+                    if record is not None and not record.retired:
+                        supplied.append(record)
     from .coherent import unit_targets
     units = [(task["target"], unit_targets(derivation.snap, task["target"]))
              for task in tasks if coherent and task["kind"] == "reconciliation"]
@@ -738,8 +761,10 @@ def coordinator_guidance(db, manifest, *, assessed=None, include_context=True):
         row["required_other_opinions"].sort(key=lambda entry: (entry["ref"]["id"], entry["ref"]["version"]))
         row["has_both_roles"] = bool(row["primary_checks"] and row["independent_checks"])
         if coherent and include_context and row["target"]["collection"] in ("items", "parts", "arguments"):
+            supplied = argument_findings.get(row["target"]["id"], ()) if argument_findings is not None else None
             row["decision_context"] = _reconciliation_context(
-                row["target"], context_index, derivation=derivation, assessment=assessment)
+                row["target"], context_index, derivation=derivation, assessment=assessment,
+                argument_findings=supplied)
         result["reconciliation_candidates"].append(row)
     if coherent:
         result["note"] = ("These are current eligible opinions on each exact unit. Scripts attach their references "

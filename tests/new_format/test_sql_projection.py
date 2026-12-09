@@ -88,7 +88,8 @@ class SQLProjectionTests(TempCase):
         self.assertEqual(acceptance["status"], "pass", acceptance)
         self.assertEqual(acceptance["connections"], 2)
         self.assertEqual(acceptance["layout_mode"], "cyclic")
-        self.assertIn(b"Layout does not establish mathematical validity or circularity", page)
+        self.assertIn(b"Return arrows keep their recorded direction.", page)
+        self.assertIn(b"before drawing conclusions about circularity", page)
         for edge in cyclic["connections"]:
             identity = f'data-edge-id="{edge["id"]}"'.encode()
             self.assertEqual(page.count(identity), 1)

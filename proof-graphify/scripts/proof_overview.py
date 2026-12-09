@@ -152,7 +152,8 @@ def _renderer_version():
     # scientific_reader.mjs. Other common-core code does not render this page.
     paths += [SCRIPT_DIR / 'paper_core' / 'math_render.py']
     reader = SCRIPT_DIR / 'paper_core' / 'renderer'
-    paths += [reader / name for name in ('scientific_reader.mjs', 'scientific_reader.css', 'html_scan.mjs')]
+    paths += [reader / name for name in ('scientific_reader.mjs', 'scientific_reader.css', 'scientific_print.mjs',
+                                         'scientific_shell.mjs', 'scientific_figure.mjs', 'html_scan.mjs')]
     paths += [reader / 'assets' / 'archify' / name for name in ('utils.mjs', 'i18n.mjs', 'template.html')]
     identity = hashlib.sha256()
     for path in sorted(p for p in paths if p.is_file()):

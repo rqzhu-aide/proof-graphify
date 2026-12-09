@@ -6,8 +6,9 @@ import unittest
 from unittest import mock
 
 from support import R, TempCase, edit, node_available, run_cli
-from paper_core import finalization, publish
+from paper_core import finalization, publish, sources
 from paper_core.errors import PublicationError
+from paper_core.projection import build_projection
 
 
 @unittest.skipUnless(node_available(), "existing global Node.js is unavailable")
@@ -76,6 +77,37 @@ class ReaderContentTests(TempCase):
         self.assertEqual(1, count, "the control must alter a rendered scientific field")
         self.assertNotEqual(page, changed)
         return changed
+
+    def test_uncited_manuscript_companion_qualifies_checkpoint_and_frozen_search(self):
+        fixture = self.fixture("manuscript-companion").structure()
+        (fixture.source_root / "paper-supp.tex").write_text("A registered supplement.", encoding="utf-8")
+        with fixture.open() as db:
+            earlier = build_projection(db)
+            sources.capture_sources(db, files=["paper-supp.tex"])
+            earlier_input = publish.render_input(db, earlier, release=False, source_identity="earlier")
+            self.assertEqual(["paper.tex"], earlier_input["source_files"])
+        fixture.audit(independent_required=False)
+        fixture.primary()
+
+        checkpoint = self.path("working.html")
+        run_cli("checkpoint", fixture.path, "--out", checkpoint)
+        bundle, frozen = self.path("working-frozen"), self.path("frozen.html")
+        with fixture.open(write=False) as db:
+            finalization.finalize_audit(db, audit_id=fixture.audit_id, output=bundle)
+        publish.publish_frozen(bundle, output=frozen)
+
+        for output in (checkpoint, frozen):
+            with self.subTest(output=output.name):
+                page = output.read_text(encoding="utf-8")
+                projection = json.loads(re.search(r'<script id="proof-projection"[^>]*>(.*?)</script>',
+                                                  page, re.S).group(1))
+                self.assertEqual(["paper.tex"], [record["body"]["path"] for record in projection["records"]
+                                                 if record["ref"]["collection"] == "sources"])
+                payload = json.loads(re.search(r'<script id="proof-reader-search"[^>]*>(.*?)</script>',
+                                               page, re.S).group(1))
+                entries = payload if isinstance(payload, list) else payload["entries"]
+                lemma = next(entry for entry in entries if entry["key"] == "items:itm_lem:1" and entry["isDirectResult"])
+                self.assertEqual("main", lemma["statementSource"])
 
     def test_frozen_delivery_keeps_science_without_tracking_interface(self):
         fixture, bundle, output, snapshot, result = self.frozen()

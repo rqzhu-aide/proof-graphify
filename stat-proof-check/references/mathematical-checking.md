@@ -50,7 +50,7 @@ Normalize the assertion without strengthening or weakening it. Preserve:
 - Objects, types, domains, ordered quantifiers, and fixed or random quantities. Distinguish auxiliary objects freely chosen within the source setup from universally quantified inputs; preserve permitted choices without weakening a genuinely universal claim.
 - Explicit and inherited hypotheses, including unnumbered "throughout" or "for a fixed" setup: compact domains, density or moment bounds, numerical caps and conjunctions.
 - Probability space, sampling law, conditioning, dependence, equality notion, and fixed versus data-chosen objects.
-- Exact conclusion parts, normalization, regime and convergence mode. Powers and matrix operations are not interchangeable in general: \(\|u-v\|\) versus \(\|u-v\|^2\), or \(A^{-1}H(A^{-1})^\top\) versus \(A^{-1}HA^{-1}\). A factor \(1/h\) cannot be absorbed into a fixed constant when \(h\to0\).
+- Preserve each part of the conclusion, including powers, matrix operations, normalization, parameter dependence, regime and mode of convergence.
 - Pointwise or uniform scope and each permitted dependency of hidden constants.
 
 For example, \(\mathbb E|X|^q\le M\) is stronger than finite \(q\)-th moment
@@ -69,7 +69,7 @@ For
 \Gamma,A_1,\ldots,A_m\Longrightarrow C,
 \]
 examine the decisive written transition using actual inputs, substitutions, scope,
-operation, rule, side conditions, and source location. At that transition, resolve consequential symbols to their defined objects, including coordinate order, centering and conditioning. Retain aggregation: a component \(Z_j\), the finite average \(m^{-1}\sum_j Z_j\), and its conditional expectation have different definitions. A component equal to one contributes \(1/m\) to the average; a bound on the conditional expectation need not hold for the realized finite average. Keep any needed qualification on the affected claim.
+operation, rule, side conditions, and source location. At that transition, resolve consequential symbols to their defined objects, including coordinate order, centering and conditioning. When transferring a bound, distinguish the individual quantity, its aggregate and any conditional expectation of that aggregate. Keep any needed qualification on the affected claim.
 Explain the basis for the judgment, with a calculation or logical derivation where useful.
 Retain decisive conditioning, identities or quantitative slack already available in the setup;
 failure of a weaker estimate introduced by the examiner does not by itself establish a defect.

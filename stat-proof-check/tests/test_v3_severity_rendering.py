@@ -155,8 +155,10 @@ class SeverityRenderingTests(TempCase):
         self.assertEqual({"fnd_lem": {"minor"}, "fnd_thm": {"moderate"}, "fnd_severe": {"severe"},
                           "fnd_unresolved": {"unresolved"}, "fnd_legacy": {"unrated"}}, cards.statuses)
         self.assertGreaterEqual(cards.math_count, 3)
-        self.assertIn(LEGACY_TEXT, page)
-        self.assertIn("Assessment details and saved finding", page)
+        legacy_cards = re.findall(r'<section[^>]*data-issue-ref="fnd_legacy"[^>]*>(.*?)</section>', page, flags=re.S)
+        self.assertTrue(legacy_cards)
+        for card in legacy_cards:
+            self.assertIn(LEGACY_TEXT, card.split("<details", 1)[0])
         self.assertIn("Exact target support:", page)
         from paper_core.finalization import load_finalization
         snapshot, frozen = load_finalization(self.path("frozen"))
